@@ -3,6 +3,10 @@
 ## Goal
 Build a VS Code extension acting as a non-invasive integration layer for **Oracle JDeveloper 12c** applications (Legacy Java EE, JDK 8, WebLogic) inside VS Code—without migrating projects to Maven/Gradle and without modifying legacy `.jws` or `.jpr` metadata files.
 
+## Current Status
+- **Status:** Phase 0 Completed & Verified
+- **Next Step:** Phase 1 (JDeveloper Application Discovery) — inspect real `.jws` and `.jpr` files from PMS before designing the parser.
+
 ## Scope & Non-Goals
 - **In-Scope:**
   - Native VS Code Activity Bar container, Tree Views, `viewsWelcome` empty states, commands, settings, Output Channel, and tasks.
@@ -24,7 +28,7 @@ Build a VS Code extension acting as a non-invasive integration layer for **Oracl
   - `redhat.vscode-xml` (`extensionPack`): XML editing and validation for Java EE descriptors.
 
 ## Roadmap (Phase 0–7)
-- **Phase 0 — Project Foundation (Current):** Scaffold verification, context docs, Activity Bar icon/container, 4 Tree Views with `viewsWelcome` empty states, 3 placeholder/utility commands, 3 environment settings, Output Channel.
+- **Phase 0 — Project Foundation (Completed & Verified):** Scaffold verification, context docs, Activity Bar icon/container, 4 Tree Views with `viewsWelcome` empty states, 3 placeholder/utility commands, 3 environment settings, Output Channel.
 - **Phase 1 — Read-Only Metadata Discovery & Parser:** Non-destructive `.jws` / `.jpr` parsing and workspace/project tree rendering.
 - **Phase 2 — Java Project Adapter:** Bridge JDK 8 source paths and library classpaths to `redhat.java` without altering `.jws` / `.jpr`.
 - **Phase 3 — Build & Compile Tasks:** Integrate JDeveloper / Oracle build tools (`ojbuild` / `ojdeploy` / Ant as applicable) into VS Code Tasks.

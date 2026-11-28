@@ -9,3 +9,5 @@
    - Do **not** add React, Webviews, unnecessary npm dependencies, empty folders, or overengineered abstraction layers.
 6. **No Hardcoded Local Paths:** All tool and runtime paths must come from VS Code configuration (`jdeveloper.jdeveloperHome`, `jdeveloper.javaHome`, `jdeveloper.weblogicHome`).
 7. **Verify Before Reporting:** Run `npm run compile` (typecheck, lint, esbuild bundle) and inspect `git status` after edits. Never claim manual `F5` Extension Development Host UI checks passed unless actually executed.
+8. **F5 Launch Task:** `.vscode/launch.json` uses the one-shot `"build:once"` task (`npm run compile`) for `F5`. Do **not** revert `preLaunchTask` to the background `watch` task, which hangs on `Building` on Windows.
+9. **Current Phase Gate:** Phase 0 is completed and verified. Do **not** start coding Phase 1 until real `.jws` / `.jpr` sample files are provided and inspected.
