@@ -135,6 +135,36 @@
         "title": "Cancel Active Build",
         "category": "JDeveloper",
         "icon": "$(stop-circle)"
+      },
+      {
+        "command": "jdeveloper.deployProfile",
+        "title": "Deploy / Package Profile",
+        "category": "JDeveloper",
+        "icon": "$(package)"
+      },
+      {
+        "command": "jdeveloper.deployProfileNoCompile",
+        "title": "Deploy / Package (No Compile)",
+        "category": "JDeveloper",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "jdeveloper.cleanAndDeployProfile",
+        "title": "Clean & Deploy / Package",
+        "category": "JDeveloper",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "jdeveloper.revealArchive",
+        "title": "Reveal Archive in File Explorer",
+        "category": "JDeveloper",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "jdeveloper.cancelDeploy",
+        "title": "Cancel Active Deploy",
+        "category": "JDeveloper",
+        "icon": "$(stop-circle)"
       }
     ],
     "taskDefinitions": [
@@ -179,6 +209,11 @@
         {
           "command": "jdeveloper.cancelBuild",
           "when": "view == jdeveloper.buildTasks",
+          "group": "navigation"
+        },
+        {
+          "command": "jdeveloper.cancelDeploy",
+          "when": "view == jdeveloper.deploymentProfiles",
           "group": "navigation"
         },
         {
@@ -232,6 +267,31 @@
           "command": "jdeveloper.cleanProject",
           "when": "view == jdeveloper.applications && viewItem == jdeveloper.project",
           "group": "2_build"
+        },
+        {
+          "command": "jdeveloper.deployProfile",
+          "when": "view == jdeveloper.deploymentProfiles && viewItem == jdeveloper.deploymentProfile",
+          "group": "inline"
+        },
+        {
+          "command": "jdeveloper.deployProfile",
+          "when": "view == jdeveloper.deploymentProfiles && viewItem == jdeveloper.deploymentProfile",
+          "group": "1_deploy@1"
+        },
+        {
+          "command": "jdeveloper.deployProfileNoCompile",
+          "when": "view == jdeveloper.deploymentProfiles && viewItem == jdeveloper.deploymentProfile",
+          "group": "1_deploy@2"
+        },
+        {
+          "command": "jdeveloper.cleanAndDeployProfile",
+          "when": "view == jdeveloper.deploymentProfiles && viewItem == jdeveloper.deploymentProfile",
+          "group": "1_deploy@3"
+        },
+        {
+          "command": "jdeveloper.revealArchive",
+          "when": "view == jdeveloper.deploymentProfiles && viewItem == jdeveloper.deploymentProfile",
+          "group": "2_artifact@1"
         }
       ]
     },

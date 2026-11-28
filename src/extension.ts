@@ -1,24 +1,28 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
-import { JDeveloperProject, JDeveloperWorkspace } from './core/models/jdeveloperModel';
+import {
+	JDeveloperDeploymentProfile,
+	JDeveloperProject,
+	JDeveloperWorkspace,
+} from './core/models/jdeveloperModel';
 import { JDeveloperTreeDataProvider } from './jdeveloperTreeDataProvider';
 import {
 	ApplicationsTreeDataProvider,
 	ApplicationTreeItem,
 } from './providers/applicationsTreeDataProvider';
 import { BuildTasksTreeDataProvider } from './providers/buildTasksTreeDataProvider';
+import { DeploymentProfilesTreeDataProvider } from './providers/deploymentProfilesTreeDataProvider';
 import {
 	JDEVELOPER_TASK_TYPE,
 	JDeveloperTaskProvider,
 } from './providers/jdeveloperTaskProvider';
 import { ApplicationDiscoveryService } from './services/applicationDiscoveryService';
 import { BuildService } from './services/buildService';
+import { DeploymentService } from './services/deploymentService';
 import { JavaProjectAdapterService } from './services/javaProjectAdapterService';
+import { OracleCliLock } from './services/oracleCliSupport';
 
-const PLACEHOLDER_VIEW_IDS = [
-	'jdeveloper.deploymentProfiles',
-	'jdeveloper.servers',
-] as const;
+const PLACEHOLDER_VIEW_IDS = ['jdeveloper.servers'] as const;
 
 const COMPANION_EXTENSION_IDS = [
 	'redhat.java',
@@ -30,6 +34,7 @@ const COMPANION_EXTENSION_IDS = [
 interface CommandTargetArg {
 	workspace?: JDeveloperWorkspace;
 	project?: JDeveloperProject;
+	profile?: JDeveloperDeploymentProfile;
 }
 
 function log(channel: vscode.OutputChannel, message: string): void {
@@ -70,12 +75,14 @@ export function activate(context: vscode.ExtensionContext): void {
 	const outputChannel = vscode.window.createOutputChannel('JDeveloper Tools');
 	context.subscriptions.push(outputChannel);
 
-	log(outputChannel, 'Activating JDeveloper Tools (Phase 3: Build Engine).');
+	log(outputChannel, 'Activating JDeveloper Tools (Phase 4: Deployment Packaging).');
 	logCompanionExtensions(outputChannel);
 
 	const discoveryService = new ApplicationDiscoveryService(outputChannel);
 	const adapterService = new JavaProjectAdapterService(outputChannel, discoveryService);
-	const buildService = new BuildService(outputChannel, discoveryService);
+	const operationLock = new OracleCliLock();
+	const buildService = new BuildService(outputChannel, discoveryService, operationLock);
+	const deploymentService = new DeploymentService(outputChannel, discoveryService, operationLock);
 
 	const applicationsProvider = new ApplicationsTreeDataProvider(discoveryService);
 	const applicationsRegistration = vscode.window.registerTreeDataProvider(
@@ -89,6 +96,12 @@ export function activate(context: vscode.ExtensionContext): void {
 		buildTasksProvider
 	);
 
+	const deploymentProfilesProvider = new DeploymentProfilesTreeDataProvider(discoveryService);
+	const deploymentProfilesRegistration = vscode.window.registerTreeDataProvider(
+		'jdeveloper.deploymentProfiles',
+		deploymentProfilesProvider
+	);
+
 	const taskProviderRegistration = vscode.tasks.registerTaskProvider(
 		JDEVELOPER_TASK_TYPE,
 		new JDeveloperTaskProvider(discoveryService)
@@ -97,10 +110,13 @@ export function activate(context: vscode.ExtensionContext): void {
 	context.subscriptions.push(
 		discoveryService,
 		buildService,
+		deploymentService,
 		applicationsProvider,
 		applicationsRegistration,
 		buildTasksProvider,
 		buildTasksRegistration,
+		deploymentProfilesProvider,
+		deploymentProfilesRegistration,
 		taskProviderRegistration
 	);
 
@@ -202,6 +218,59 @@ export function activate(context: vscode.ExtensionContext): void {
 		}
 	});
 
+	const deployProfileDisposable = vscode.commands.registerCommand(
+		'jdeveloper.deployProfile',
+		async (target?: CommandTargetArg) => {
+			await deploymentService.deployProfile({
+				workspace: target?.workspace,
+				project: target?.project,
+				profile: target?.profile,
+				mode: 'deploy',
+			});
+		}
+	);
+
+	const deployProfileNoCompileDisposable = vscode.commands.registerCommand(
+		'jdeveloper.deployProfileNoCompile',
+		async (target?: CommandTargetArg) => {
+			await deploymentService.deployProfile({
+				workspace: target?.workspace,
+				project: target?.project,
+				profile: target?.profile,
+				mode: 'deployNoCompile',
+			});
+		}
+	);
+
+	const cleanAndDeployProfileDisposable = vscode.commands.registerCommand(
+		'jdeveloper.cleanAndDeployProfile',
+		async (target?: CommandTargetArg) => {
+			await deploymentService.deployProfile({
+				workspace: target?.workspace,
+				project: target?.project,
+				profile: target?.profile,
+				mode: 'cleanAndDeploy',
+			});
+		}
+	);
+
+	const revealArchiveDisposable = vscode.commands.registerCommand(
+		'jdeveloper.revealArchive',
+		async (target?: CommandTargetArg) => {
+			await deploymentService.revealArchive({
+				workspace: target?.workspace,
+				project: target?.project,
+				profile: target?.profile,
+			});
+		}
+	);
+
+	const cancelDeployDisposable = vscode.commands.registerCommand('jdeveloper.cancelDeploy', () => {
+		if (!deploymentService.cancelActiveDeploy()) {
+			vscode.window.showInformationMessage('No active JDeveloper deployment is running.');
+		}
+	});
+
 	const importApplicationDisposable = vscode.commands.registerCommand(
 		'jdeveloper.importApplication',
 		async () => {
@@ -289,6 +358,11 @@ export function activate(context: vscode.ExtensionContext): void {
 		rebuildProjDisposable,
 		cleanProjDisposable,
 		cancelBuildDisposable,
+		deployProfileDisposable,
+		deployProfileNoCompileDisposable,
+		cleanAndDeployProfileDisposable,
+		revealArchiveDisposable,
+		cancelDeployDisposable,
 		importApplicationDisposable
 	);
 

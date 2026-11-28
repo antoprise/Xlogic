@@ -1,5 +1,4 @@
 import { ChildProcess, spawn } from 'child_process';
-import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
@@ -17,6 +16,12 @@ import {
 } from '../core/build/ojmakeOutputParser';
 import { JDeveloperProject, JDeveloperWorkspace } from '../core/models/jdeveloperModel';
 import { ApplicationDiscoveryService } from './applicationDiscoveryService';
+import {
+	ActiveOracleCliOperation,
+	killProcessTree,
+	OracleCliLock,
+	validateJava8Home,
+} from './oracleCliSupport';
 
 export interface BuildTargetSelection {
 	workspace?: JDeveloperWorkspace;
@@ -35,60 +40,6 @@ function logLine(channel: vscode.OutputChannel, message: string): void {
 	channel.appendLine(`[${new Date().toISOString()}] ${message}`);
 }
 
-function validateJava8Home(javaHome?: string): { valid: boolean; path?: string; error?: string } {
-	const trimmed = (javaHome ?? '').trim();
-	if (trimmed.length === 0) {
-		return {
-			valid: false,
-			error: 'Setting "jdeveloper.javaHome" is not configured.',
-		};
-	}
-
-	const resolved = path.resolve(trimmed);
-	const javacName = process.platform === 'win32' ? 'javac.exe' : 'javac';
-	const javacPath = path.join(resolved, 'bin', javacName);
-	if (!fs.existsSync(javacPath)) {
-		return {
-			valid: false,
-			error: `Could not find "${javacName}" under "${path.join(resolved, 'bin')}". Set "jdeveloper.javaHome" to a valid JDK 8 directory.`,
-		};
-	}
-
-	return { valid: true, path: resolved };
-}
-
-function killProcessTree(child: ChildProcess): void {
-	const pid = child.pid;
-	if (pid === undefined) {
-		return;
-	}
-
-	if (process.platform === 'win32') {
-		try {
-			const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
-				shell: false,
-				stdio: 'ignore',
-			});
-			killer.on('error', () => {
-				try {
-					child.kill();
-				} catch {
-					// Ignore already-exited child
-				}
-			});
-			return;
-		} catch {
-			// Fall through to child.kill()
-		}
-	}
-
-	try {
-		child.kill('SIGTERM');
-	} catch {
-		// Ignore already-exited child
-	}
-}
-
 export class BuildService implements vscode.Disposable {
 	private readonly diagnosticCollection =
 		vscode.languages.createDiagnosticCollection('jdeveloper-ojmake');
@@ -97,7 +48,8 @@ export class BuildService implements vscode.Disposable {
 
 	constructor(
 		private readonly outputChannel: vscode.OutputChannel,
-		private readonly discoveryService: ApplicationDiscoveryService
+		private readonly discoveryService: ApplicationDiscoveryService,
+		private readonly operationLock: OracleCliLock = new OracleCliLock()
 	) {}
 
 	isBuildRunning(): boolean {
@@ -117,14 +69,17 @@ export class BuildService implements vscode.Disposable {
 	}
 
 	async runBuild(selection: BuildTargetSelection): Promise<boolean> {
-		if (this.activeProcess) {
+		const activeOp = this.operationLock.getActive();
+		if (activeOp) {
+			const buttons = activeOp.cancel
+				? ['Cancel Current Operation', 'Show Output']
+				: ['Show Output'];
 			const choice = await vscode.window.showWarningMessage(
-				`A JDeveloper build is already running (${this.activeBuildLabel ?? 'ojmake'}).`,
-				'Cancel Current Build',
-				'Show Output'
+				`A JDeveloper operation is already running (${activeOp.label}).`,
+				...buttons
 			);
-			if (choice === 'Cancel Current Build') {
-				this.cancelActiveBuild();
+			if (choice === 'Cancel Current Operation') {
+				this.operationLock.cancelActive();
 			} else if (choice === 'Show Output') {
 				this.outputChannel.show(true);
 			}
@@ -179,6 +134,21 @@ export class BuildService implements vscode.Disposable {
 			javaHome: javaCheck.path,
 		});
 
+		const lockEntry: ActiveOracleCliOperation = {
+			kind: 'build',
+			label: spec.label,
+			cancel: () => {
+				this.cancelActiveBuild();
+			},
+		};
+		if (!this.operationLock.tryAcquire(lockEntry)) {
+			const busy = this.operationLock.getActive();
+			vscode.window.showWarningMessage(
+				`A JDeveloper operation is already running (${busy?.label ?? 'Oracle CLI'}).`
+			);
+			return false;
+		}
+
 		this.diagnosticCollection.clear();
 		this.outputChannel.show(true);
 		logLine(this.outputChannel, `Starting ${spec.label}`);
@@ -188,17 +158,32 @@ export class BuildService implements vscode.Disposable {
 		const startTime = Date.now();
 		let wasCancelled = false;
 
-		const outcome = await vscode.window.withProgress(
-			{
-				location: vscode.ProgressLocation.Notification,
-				title: `${spec.label}...`,
-				cancellable: true,
-			},
-			(_progress, token) =>
-				this.spawnOjmake(spec, () => {
-					wasCancelled = true;
-				}, token)
-		);
+		let outcome: {
+			exitCode: number | null;
+			diagnostics: BuildDiagnostic[];
+			errorCount: number;
+			warningCount: number;
+			spawnError?: string;
+		};
+		try {
+			outcome = await vscode.window.withProgress(
+				{
+					location: vscode.ProgressLocation.Notification,
+					title: `${spec.label}...`,
+					cancellable: true,
+				},
+				(_progress, token) =>
+					this.spawnOjmake(
+						spec,
+						() => {
+							wasCancelled = true;
+						},
+						token
+					)
+			);
+		} finally {
+			this.operationLock.release(lockEntry);
+		}
 
 		const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
 		this.publishDiagnostics(outcome.diagnostics);
@@ -262,9 +247,10 @@ export class BuildService implements vscode.Disposable {
 	}
 
 	async runClean(selection: CleanTargetSelection): Promise<void> {
-		if (this.activeProcess) {
+		const activeOp = this.operationLock.getActive();
+		if (activeOp) {
 			vscode.window.showWarningMessage(
-				`Cannot clean while build "${this.activeBuildLabel ?? 'ojmake'}" is running.`
+				`Cannot clean while "${activeOp.label}" is running.`
 			);
 			return;
 		}
@@ -278,35 +264,51 @@ export class BuildService implements vscode.Disposable {
 			return;
 		}
 
-		const plan = planSafeCleanTargets(resolvedTarget.workspace, resolvedTarget.project);
-		this.diagnosticCollection.clear();
-
 		const targetLabel = resolvedTarget.project
 			? `${resolvedTarget.project.name} (${resolvedTarget.workspace.name})`
 			: resolvedTarget.workspace.name;
 
-		logLine(this.outputChannel, `Safe Clean started for ${targetLabel}`);
-		for (const rejected of plan.rejectedTargets) {
-			logLine(
-				this.outputChannel,
-				`  [SKIPPED-GUARD] ${rejected.projectName}: "${rejected.rawPath}" — ${rejected.reason}`
+		const lockEntry: ActiveOracleCliOperation = {
+			kind: 'clean',
+			label: `Clean ${targetLabel}`,
+		};
+		if (!this.operationLock.tryAcquire(lockEntry)) {
+			const busy = this.operationLock.getActive();
+			vscode.window.showWarningMessage(
+				`Cannot clean while "${busy?.label ?? 'Oracle CLI'}" is running.`
 			);
+			return;
 		}
 
-		const result = await executeSafeClean(plan);
-		for (const cleaned of result.cleanedDirs) {
-			logLine(this.outputChannel, `  [CLEANED] ${cleaned}`);
-		}
-		for (const missing of result.skippedMissing) {
-			logLine(this.outputChannel, `  [ABSENT] ${missing}`);
-		}
+		try {
+			const plan = planSafeCleanTargets(resolvedTarget.workspace, resolvedTarget.project);
+			this.diagnosticCollection.clear();
 
-		const summary =
-			result.cleanedDirs.length > 0
-				? `Cleaned ${result.cleanedDirs.length} output directory(ies) for ${targetLabel}.`
-				: `Output directories for ${targetLabel} are already clean.`;
-		logLine(this.outputChannel, summary);
-		vscode.window.showInformationMessage(summary);
+			logLine(this.outputChannel, `Safe Clean started for ${targetLabel}`);
+			for (const rejected of plan.rejectedTargets) {
+				logLine(
+					this.outputChannel,
+					`  [SKIPPED-GUARD] ${rejected.projectName}: "${rejected.rawPath}" — ${rejected.reason}`
+				);
+			}
+
+			const result = await executeSafeClean(plan);
+			for (const cleaned of result.cleanedDirs) {
+				logLine(this.outputChannel, `  [CLEANED] ${cleaned}`);
+			}
+			for (const missing of result.skippedMissing) {
+				logLine(this.outputChannel, `  [ABSENT] ${missing}`);
+			}
+
+			const summary =
+				result.cleanedDirs.length > 0
+					? `Cleaned ${result.cleanedDirs.length} output directory(ies) for ${targetLabel}.`
+					: `Output directories for ${targetLabel} are already clean.`;
+			logLine(this.outputChannel, summary);
+			vscode.window.showInformationMessage(summary);
+		} finally {
+			this.operationLock.release(lockEntry);
+		}
 	}
 
 	private spawnOjmake(
