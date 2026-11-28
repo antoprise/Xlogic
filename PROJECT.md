@@ -1,0 +1,39 @@
+# `vscode-jdeveloper` (`JDeveloper Tools`)
+
+## Goal
+Build a VS Code extension acting as a non-invasive integration layer for **Oracle JDeveloper 12c** applications (Legacy Java EE, JDK 8, WebLogic) inside VS Code—without migrating projects to Maven/Gradle and without modifying legacy `.jws` or `.jpr` metadata files.
+
+## Scope & Non-Goals
+- **In-Scope:**
+  - Native VS Code Activity Bar container, Tree Views, `viewsWelcome` empty states, commands, settings, Output Channel, and tasks.
+  - Read-only discovery of JDeveloper workspaces (`.jws`), projects (`.jpr`), and deployment profiles.
+  - Bridging project metadata (JDK 8 classpath/source roots) to existing VS Code Java/XML/Debug tooling.
+  - Integrating Oracle JDeveloper / WebLogic build, packaging, deployment, and debugging workflows.
+- **Non-Goals:**
+  - No migration to Maven or Gradle.
+  - No mutation of `.jws`, `.jpr`, or external reference application files.
+  - No React or Webview UI; use native VS Code UI primitives only.
+  - No reimplementation of Java language server, debugger, or XML tooling.
+
+## Reuse-First Architecture
+- **VS Code Native APIs:** `viewsContainers`, `views`, `viewsWelcome`, `commands`, `configuration`, `TreeDataProvider`, `OutputChannel`, `TaskProvider`.
+- **Companion Extensions:**
+  - `redhat.java` (`extensionDependencies`): Java language support, IntelliSense, navigation.
+  - `vscjava.vscode-java-debug` (`extensionPack`): Remote/local Java debugging.
+  - `vscjava.vscode-java-dependency` (`extensionPack`): Project/dependency exploration.
+  - `redhat.vscode-xml` (`extensionPack`): XML editing and validation for Java EE descriptors.
+
+## Roadmap (Phase 0–7)
+- **Phase 0 — Project Foundation (Current):** Scaffold verification, context docs, Activity Bar icon/container, 4 Tree Views with `viewsWelcome` empty states, 3 placeholder/utility commands, 3 environment settings, Output Channel.
+- **Phase 1 — Read-Only Metadata Discovery & Parser:** Non-destructive `.jws` / `.jpr` parsing and workspace/project tree rendering.
+- **Phase 2 — Java Project Adapter:** Bridge JDK 8 source paths and library classpaths to `redhat.java` without altering `.jws` / `.jpr`.
+- **Phase 3 — Build & Compile Tasks:** Integrate JDeveloper / Oracle build tools (`ojbuild` / `ojdeploy` / Ant as applicable) into VS Code Tasks.
+- **Phase 4 — Deployment Profiles & Packaging:** Discover `.deploy` profiles and run WAR/EAR packaging workflows.
+- **Phase 5 — WebLogic Server Integration:** Configure domains, start/stop WebLogic servers, deploy/undeploy artifacts, stream server logs.
+- **Phase 6 — Debugging & Java EE Workflow:** Wire `vscjava.vscode-java-debug` attach configurations and XML descriptor workflows.
+- **Phase 7 — Hardening & Packaging:** End-to-end validation against real legacy Java EE applications, automated tests, and VSIX packaging.
+
+## MVP Criteria
+- Open and inspect `.jws`/`.jpr` workspaces read-only without changing legacy metadata.
+- Provide working JDK 8 Java IntelliSense and navigation via `redhat.java`.
+- Support building, packaging, deploying to WebLogic, and debugging in VS Code.

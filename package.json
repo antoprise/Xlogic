@@ -1,0 +1,160 @@
+{
+  "name": "vscode-jdeveloper",
+  "displayName": "JDeveloper Tools",
+  "description": "JDeveloper integration for Visual Studio Code",
+  "version": "0.0.1",
+  "engines": {
+    "vscode": "^1.146.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [],
+  "main": "./dist/extension.js",
+  "extensionDependencies": [
+    "redhat.java"
+  ],
+  "extensionPack": [
+    "vscjava.vscode-java-debug",
+    "vscjava.vscode-java-dependency",
+    "redhat.vscode-xml"
+  ],
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "jdeveloper",
+          "title": "JDeveloper Tools",
+          "icon": "resources/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "jdeveloper": [
+        {
+          "id": "jdeveloper.applications",
+          "name": "Applications"
+        },
+        {
+          "id": "jdeveloper.buildTasks",
+          "name": "Build Tasks"
+        },
+        {
+          "id": "jdeveloper.deploymentProfiles",
+          "name": "Deployment Profiles"
+        },
+        {
+          "id": "jdeveloper.servers",
+          "name": "Servers"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "jdeveloper.applications",
+        "contents": "No JDeveloper application imported yet.\n[Import Application](command:jdeveloper.importApplication)\n[Open Settings](command:jdeveloper.openSettings)"
+      },
+      {
+        "view": "jdeveloper.buildTasks",
+        "contents": "No build tasks available.\nImport a JDeveloper application to view build tasks.\n[Import Application](command:jdeveloper.importApplication)"
+      },
+      {
+        "view": "jdeveloper.deploymentProfiles",
+        "contents": "No deployment profiles available.\nImport a JDeveloper application to view deployment profiles.\n[Import Application](command:jdeveloper.importApplication)"
+      },
+      {
+        "view": "jdeveloper.servers",
+        "contents": "No WebLogic servers configured.\nConfigure your Oracle WebLogic home path in settings.\n[Open Settings](command:jdeveloper.openSettings)"
+      }
+    ],
+    "commands": [
+      {
+        "command": "jdeveloper.importApplication",
+        "title": "Import Application",
+        "category": "JDeveloper",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "jdeveloper.refresh",
+        "title": "Refresh",
+        "category": "JDeveloper",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "jdeveloper.openSettings",
+        "title": "Open Settings",
+        "category": "JDeveloper",
+        "icon": "$(settings-gear)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "jdeveloper.importApplication",
+          "when": "view == jdeveloper.applications",
+          "group": "navigation"
+        },
+        {
+          "command": "jdeveloper.refresh",
+          "when": "view == jdeveloper.applications || view == jdeveloper.buildTasks || view == jdeveloper.deploymentProfiles || view == jdeveloper.servers",
+          "group": "navigation"
+        },
+        {
+          "command": "jdeveloper.openSettings",
+          "when": "view == jdeveloper.applications || view == jdeveloper.servers",
+          "group": "navigation"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "JDeveloper Tools",
+      "properties": {
+        "jdeveloper.jdeveloperHome": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Oracle JDeveloper 12c installation directory."
+        },
+        "jdeveloper.javaHome": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the JDK 8 installation directory used for JDeveloper projects."
+        },
+        "jdeveloper.weblogicHome": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the Oracle WebLogic Server installation directory."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run package",
+    "compile": "npm run check-types && npm run lint && node esbuild.js",
+    "watch": "npm-run-all -p watch:*",
+    "watch:esbuild": "node esbuild.js --watch",
+    "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
+    "package": "npm run check-types && npm run lint && node esbuild.js --production",
+    "compile-tests": "tsc -p . --outDir out",
+    "watch-tests": "tsc -p . -w --outDir out",
+    "pretest": "npm run compile-tests && npm run compile && npm run lint",
+    "check-types": "tsc --noEmit",
+    "lint": "eslint src",
+    "test": "vscode-test"
+  },
+  "devDependencies": {
+    "@types/vscode": "^1.146.0",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "24.x",
+    "typescript-eslint": "^8.61.1",
+    "eslint": "^10.5.0",
+    "esbuild": "^0.28.1",
+    "npm-run-all": "^4.1.5",
+    "typescript": "^6.0.3",
+    "@vscode/test-cli": "^0.0.15",
+    "@vscode/test-electron": "^3.0.0"
+  },
+  "overrides": {
+    "diff": "^8.0.4",
+    "serialize-javascript": "^7.0.6"
+  }
+}
