@@ -29,3 +29,5 @@ Desktop.ini
 *.swp
 *.swo
 *~
+
+.vscode-test-profile/

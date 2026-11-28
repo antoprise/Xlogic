@@ -1,7 +1,12 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
 import { JDeveloperTreeDataProvider } from './jdeveloperTreeDataProvider';
-import { ApplicationsTreeDataProvider } from './providers/applicationsTreeDataProvider';
+import {
+	ApplicationsTreeDataProvider,
+	ApplicationTreeItem,
+} from './providers/applicationsTreeDataProvider';
 import { ApplicationDiscoveryService } from './services/applicationDiscoveryService';
+import { JavaProjectAdapterService } from './services/javaProjectAdapterService';
 
 const PLACEHOLDER_VIEW_IDS = [
 	'jdeveloper.buildTasks',
@@ -28,14 +33,37 @@ function logCompanionExtensions(channel: vscode.OutputChannel): void {
 	}
 }
 
+function isFolderAlreadyInWorkspace(targetDir: string): boolean {
+	const folders = vscode.workspace.workspaceFolders;
+	if (!folders || folders.length === 0) {
+		return false;
+	}
+
+	const normalize = (p: string): string => {
+		const resolved = path.resolve(p);
+		return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+	};
+
+	const targetKey = normalize(targetDir);
+	return folders.some((folder) => {
+		const folderKey = normalize(folder.uri.fsPath);
+		if (folderKey === targetKey) {
+			return true;
+		}
+		const rel = path.relative(folderKey, targetKey);
+		return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+	});
+}
+
 export function activate(context: vscode.ExtensionContext): void {
 	const outputChannel = vscode.window.createOutputChannel('JDeveloper Tools');
 	context.subscriptions.push(outputChannel);
 
-	log(outputChannel, 'Activating JDeveloper Tools (Phase 1: Application Discovery).');
+	log(outputChannel, 'Activating JDeveloper Tools (Phase 2: Java Project Adapter).');
 	logCompanionExtensions(outputChannel);
 
 	const discoveryService = new ApplicationDiscoveryService(outputChannel);
+	const adapterService = new JavaProjectAdapterService(outputChannel, discoveryService);
 	const applicationsProvider = new ApplicationsTreeDataProvider(discoveryService);
 	const applicationsRegistration = vscode.window.registerTreeDataProvider(
 		'jdeveloper.applications',
@@ -51,6 +79,11 @@ export function activate(context: vscode.ExtensionContext): void {
 		context.subscriptions.push(provider, registration);
 	}
 
+	const workspaceFoldersListener = vscode.workspace.onDidChangeWorkspaceFolders(() => {
+		log(outputChannel, 'Workspace folders changed; refreshing JDeveloper discovery.');
+		void discoveryService.discoverAndRefresh();
+	});
+
 	const openSettingsDisposable = vscode.commands.registerCommand('jdeveloper.openSettings', async () => {
 		log(outputChannel, 'Command executed: jdeveloper.openSettings');
 		await vscode.commands.executeCommand('workbench.action.openSettings', 'jdeveloper');
@@ -58,11 +91,21 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	const refreshDisposable = vscode.commands.registerCommand('jdeveloper.refresh', async () => {
 		log(outputChannel, 'Command executed: jdeveloper.refresh');
+		adapterService.clearCache();
 		await discoveryService.discoverAndRefresh();
 		for (const provider of placeholderProviders) {
 			provider.refresh();
 		}
 	});
+
+	const syncJavaProjectDisposable = vscode.commands.registerCommand(
+		'jdeveloper.syncJavaProject',
+		async (item?: ApplicationTreeItem) => {
+			log(outputChannel, 'Command executed: jdeveloper.syncJavaProject');
+			await adapterService.syncWorkspace(item?.workspace);
+			applicationsProvider.refresh();
+		}
+	);
 
 	const importApplicationDisposable = vscode.commands.registerCommand(
 		'jdeveloper.importApplication',
@@ -84,17 +127,58 @@ export function activate(context: vscode.ExtensionContext): void {
 			}
 
 			const workspace = await discoveryService.importApplication(selection[0].fsPath);
-			if (workspace) {
-				vscode.window.showInformationMessage(
-					`Imported "${workspace.name}" (${workspace.projects.length} project(s)).`
+			if (!workspace) {
+				return;
+			}
+
+			if (isFolderAlreadyInWorkspace(workspace.rootDir)) {
+				const action = await vscode.window.showInformationMessage(
+					`Imported "${workspace.name}" (${workspace.projects.length} project(s)).`,
+					'Sync Java Project'
+				);
+				if (action === 'Sync Java Project') {
+					await adapterService.syncWorkspace(workspace);
+					applicationsProvider.refresh();
+				}
+				return;
+			}
+
+			const existingFolders = vscode.workspace.workspaceFolders;
+			if (!existingFolders || existingFolders.length === 0) {
+				log(outputChannel, `Opening JDeveloper application folder in current window: ${workspace.rootDir}`);
+				await vscode.commands.executeCommand(
+					'vscode.openFolder',
+					vscode.Uri.file(workspace.rootDir),
+					{ forceNewWindow: false }
+				);
+				return;
+			}
+
+			const choice = await vscode.window.showInformationMessage(
+				`Application "${workspace.name}" is outside the current VS Code workspace. Open its folder so Red Hat Java can index it?`,
+				'Add Folder to Workspace',
+				'Open in New Window'
+			);
+			if (choice === 'Add Folder to Workspace') {
+				vscode.workspace.updateWorkspaceFolders(existingFolders.length, 0, {
+					uri: vscode.Uri.file(workspace.rootDir),
+					name: workspace.name,
+				});
+			} else if (choice === 'Open in New Window') {
+				await vscode.commands.executeCommand(
+					'vscode.openFolder',
+					vscode.Uri.file(workspace.rootDir),
+					{ forceNewWindow: true }
 				);
 			}
 		}
 	);
 
 	context.subscriptions.push(
+		workspaceFoldersListener,
 		openSettingsDisposable,
 		refreshDisposable,
+		syncJavaProjectDisposable,
 		importApplicationDisposable
 	);
 

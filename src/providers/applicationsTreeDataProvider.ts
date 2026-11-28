@@ -1,5 +1,7 @@
+import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { isManagedGeneratedContent } from '../core/adapter/eclipseProjectGenerator';
 import {
 	JDeveloperLibraryRef,
 	JDeveloperProject,
@@ -11,7 +13,8 @@ export class ApplicationTreeItem extends vscode.TreeItem {
 	constructor(
 		label: string,
 		collapsibleState: vscode.TreeItemCollapsibleState,
-		readonly children: ApplicationTreeItem[] = []
+		readonly children: ApplicationTreeItem[] = [],
+		readonly workspace?: JDeveloperWorkspace
 	) {
 		super(label, collapsibleState);
 	}
@@ -146,8 +149,22 @@ function buildProjectChildren(project: JDeveloperProject): ApplicationTreeItem[]
 	return items;
 }
 
+function isProjectJavaSynced(projectRootDir: string): boolean {
+	try {
+		const dotProject = path.join(projectRootDir, '.project');
+		const dotClasspath = path.join(projectRootDir, '.classpath');
+		if (!fs.existsSync(dotProject) || !fs.existsSync(dotClasspath)) {
+			return false;
+		}
+		return isManagedGeneratedContent(fs.readFileSync(dotProject, 'utf8'));
+	} catch {
+		return false;
+	}
+}
+
 function buildProjectNode(project: JDeveloperProject): ApplicationTreeItem {
 	const children = buildProjectChildren(project);
+	const synced = isProjectJavaSynced(project.rootDir);
 	const node = new ApplicationTreeItem(
 		project.name,
 		vscode.TreeItemCollapsibleState.Collapsed,
@@ -160,6 +177,7 @@ function buildProjectNode(project: JDeveloperProject): ApplicationTreeItem {
 	node.tooltip = [
 		`Project: ${project.name}`,
 		`File: ${project.filePath}`,
+		`Java Adapter: ${synced ? 'Synced (.project/.classpath)' : 'Not synced'}`,
 		`Technologies: ${project.technologyScope.join(', ') || 'none'}`,
 		`Encoding: ${project.encoding ?? 'default'}`,
 		`Output: ${project.outputPath ?? 'none'}`,
@@ -192,7 +210,8 @@ function buildApplicationNode(workspace: JDeveloperWorkspace): ApplicationTreeIt
 	const node = new ApplicationTreeItem(
 		workspace.name,
 		vscode.TreeItemCollapsibleState.Expanded,
-		children
+		children,
+		workspace
 	);
 	node.description = path.basename(workspace.filePath);
 	node.tooltip = [

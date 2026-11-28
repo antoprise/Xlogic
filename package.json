@@ -9,7 +9,9 @@
   "categories": [
     "Other"
   ],
-  "activationEvents": [],
+  "activationEvents": [
+    "workspaceContains:**/*.jws"
+  ],
   "main": "./dist/extension.js",
   "extensionDependencies": [
     "redhat.java"
@@ -85,10 +87,21 @@
         "title": "Open Settings",
         "category": "JDeveloper",
         "icon": "$(settings-gear)"
+      },
+      {
+        "command": "jdeveloper.syncJavaProject",
+        "title": "Sync Java Project",
+        "category": "JDeveloper",
+        "icon": "$(sync)"
       }
     ],
     "menus": {
       "view/title": [
+        {
+          "command": "jdeveloper.syncJavaProject",
+          "when": "view == jdeveloper.applications",
+          "group": "navigation"
+        },
         {
           "command": "jdeveloper.importApplication",
           "when": "view == jdeveloper.applications",
@@ -103,6 +116,17 @@
           "command": "jdeveloper.openSettings",
           "when": "view == jdeveloper.applications || view == jdeveloper.servers",
           "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "jdeveloper.syncJavaProject",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application",
+          "group": "inline"
+        },
+        {
+          "command": "jdeveloper.syncJavaProject",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application"
         }
       ]
     },
