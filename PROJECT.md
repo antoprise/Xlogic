@@ -4,8 +4,8 @@
 Build a VS Code extension acting as a non-invasive integration layer for **Oracle JDeveloper 12c** applications (Legacy Java EE, JDK 8, WebLogic) inside VS Code—without migrating projects to Maven/Gradle and without modifying legacy `.jws` or `.jpr` metadata files.
 
 ## Current Status
-- **Status:** Phase 4 Implemented (Pending F5 Verification)
-- **Next Step:** Verify Phase 4 via `Ctrl+F5` / `F5` against `D:\mywork\PMS_20261116` (`PMSJar`, `PMSWar`, `PMS.ear`), then prepare Phase 5 (WebLogic Server Integration).
+- **Status:** Phase 5 Implemented (Pending F5 Verification)
+- **Next Step:** Verify Phase 5 via `Ctrl+F5` against `DefaultDomain` and `D:\mywork\PMS_20261116` (Start/Stop/Console/Package & Deploy `PMS.ear`), then prepare Phase 6 (Debugging & Java EE Workflow).
 
 ## Scope & Non-Goals
 - **In-Scope:**
@@ -33,7 +33,7 @@ Build a VS Code extension acting as a non-invasive integration layer for **Oracl
 - **Phase 2 — Java Project Adapter (Verified):** Bridge JDK 8 source paths and library classpaths to `redhat.java` without altering `.jws` / `.jpr`.
 - **Phase 3 — Build & Compile Tasks (Implemented — Pending F5 Verification):** Integrate JDeveloper / Oracle build tools (`ojmake` + Safe Clean) into VS Code Tasks and `Build Tasks` View.
 - **Phase 4 — Deployment Profiles & Packaging (Implemented — Pending F5 Verification):** Discover `.jws`/`.jpr` deployment profiles in `Deployment Profiles` View and run EAR/WAR/EJB JAR packaging via `ojdeploy64`.
-- **Phase 5 — WebLogic Server Integration:** Configure domains, start/stop WebLogic servers, deploy/undeploy artifacts, stream server logs.
+- **Phase 5 — WebLogic Server Integration (Implemented — Pending F5 Verification):** Auto-detect local domains, inspect `config.xml`, start/stop/force-kill WebLogic, stream logs to `WebLogic Server` channel, store credentials in `SecretStorage`, and deploy/redeploy/undeploy/list apps via `weblogic.Deployer` in `Servers` View.
 - **Phase 6 — Debugging & Java EE Workflow:** Wire `vscjava.vscode-java-debug` attach configurations and XML descriptor workflows.
 - **Phase 7 — Hardening & Packaging:** End-to-end validation against real legacy Java EE applications, automated tests, and VSIX packaging.
 

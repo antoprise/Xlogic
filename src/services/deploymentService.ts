@@ -33,6 +33,7 @@ export interface DeployProfileSelection {
 	project?: JDeveloperProject;
 	profile?: JDeveloperDeploymentProfile;
 	mode?: OjdeployMode;
+	suppressSuccessNotification?: boolean;
 }
 
 interface ResolvedDeployTarget {
@@ -261,24 +262,28 @@ export class DeploymentService implements vscode.Disposable {
 			const artifactDisplay = artifactPath ? path.basename(artifactPath) : target.profile.name;
 			const msg = `${spec.label} succeeded in ${elapsedSec}s — ${artifactDisplay}${sizeSuffix}.`;
 
-			if (existsOnDisk && artifactPath) {
-				const action = await vscode.window.showInformationMessage(
-					msg,
-					'Reveal in File Explorer',
-					'Show Output'
-				);
-				if (action === 'Reveal in File Explorer') {
-					await vscode.commands.executeCommand(
-						'revealFileInOS',
-						vscode.Uri.file(artifactPath)
-					);
-				} else if (action === 'Show Output') {
-					this.outputChannel.show(true);
-				}
-			} else {
-				const action = await vscode.window.showInformationMessage(msg, 'Show Output');
-				if (action === 'Show Output') {
-					this.outputChannel.show(true);
+			if (!selection?.suppressSuccessNotification) {
+				if (existsOnDisk && artifactPath) {
+					void vscode.window
+						.showInformationMessage(msg, 'Reveal in File Explorer', 'Show Output')
+						.then((action) => {
+							if (action === 'Reveal in File Explorer') {
+								void vscode.commands.executeCommand(
+									'revealFileInOS',
+									vscode.Uri.file(artifactPath)
+								);
+							} else if (action === 'Show Output') {
+								this.outputChannel.show(true);
+							}
+						});
+				} else {
+					void vscode.window
+						.showInformationMessage(msg, 'Show Output')
+						.then((action) => {
+							if (action === 'Show Output') {
+								this.outputChannel.show(true);
+							}
+						});
 				}
 			}
 			return true;

@@ -1,11 +1,12 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { resolveExpectedArchivePath } from './core/deploy/ojdeployCommandBuilder';
 import {
 	JDeveloperDeploymentProfile,
 	JDeveloperProject,
 	JDeveloperWorkspace,
 } from './core/models/jdeveloperModel';
-import { JDeveloperTreeDataProvider } from './jdeveloperTreeDataProvider';
+import { WebLogicDomainProfile } from './core/weblogic/weblogicDomainInspector';
 import {
 	ApplicationsTreeDataProvider,
 	ApplicationTreeItem,
@@ -16,13 +17,13 @@ import {
 	JDEVELOPER_TASK_TYPE,
 	JDeveloperTaskProvider,
 } from './providers/jdeveloperTaskProvider';
+import { ServersTreeDataProvider } from './providers/serversTreeDataProvider';
 import { ApplicationDiscoveryService } from './services/applicationDiscoveryService';
 import { BuildService } from './services/buildService';
 import { DeploymentService } from './services/deploymentService';
 import { JavaProjectAdapterService } from './services/javaProjectAdapterService';
 import { OracleCliLock } from './services/oracleCliSupport';
-
-const PLACEHOLDER_VIEW_IDS = ['jdeveloper.servers'] as const;
+import { WebLogicServerService } from './services/weblogicServerService';
 
 const COMPANION_EXTENSION_IDS = [
 	'redhat.java',
@@ -35,6 +36,8 @@ interface CommandTargetArg {
 	workspace?: JDeveloperWorkspace;
 	project?: JDeveloperProject;
 	profile?: JDeveloperDeploymentProfile;
+	domain?: WebLogicDomainProfile;
+	appName?: string;
 }
 
 function log(channel: vscode.OutputChannel, message: string): void {
@@ -75,7 +78,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const outputChannel = vscode.window.createOutputChannel('JDeveloper Tools');
 	context.subscriptions.push(outputChannel);
 
-	log(outputChannel, 'Activating JDeveloper Tools (Phase 4: Deployment Packaging).');
+	log(outputChannel, 'Activating JDeveloper Tools (Phase 5: WebLogic Server Integration).');
 	logCompanionExtensions(outputChannel);
 
 	const discoveryService = new ApplicationDiscoveryService(outputChannel);
@@ -83,6 +86,12 @@ export function activate(context: vscode.ExtensionContext): void {
 	const operationLock = new OracleCliLock();
 	const buildService = new BuildService(outputChannel, discoveryService, operationLock);
 	const deploymentService = new DeploymentService(outputChannel, discoveryService, operationLock);
+	const weblogicService = new WebLogicServerService(
+		outputChannel,
+		context.secrets,
+		discoveryService,
+		deploymentService
+	);
 
 	const applicationsProvider = new ApplicationsTreeDataProvider(discoveryService);
 	const applicationsRegistration = vscode.window.registerTreeDataProvider(
@@ -102,6 +111,12 @@ export function activate(context: vscode.ExtensionContext): void {
 		deploymentProfilesProvider
 	);
 
+	const serversProvider = new ServersTreeDataProvider(weblogicService, discoveryService);
+	const serversRegistration = vscode.window.registerTreeDataProvider(
+		'jdeveloper.servers',
+		serversProvider
+	);
+
 	const taskProviderRegistration = vscode.tasks.registerTaskProvider(
 		JDEVELOPER_TASK_TYPE,
 		new JDeveloperTaskProvider(discoveryService)
@@ -111,26 +126,32 @@ export function activate(context: vscode.ExtensionContext): void {
 		discoveryService,
 		buildService,
 		deploymentService,
+		weblogicService,
 		applicationsProvider,
 		applicationsRegistration,
 		buildTasksProvider,
 		buildTasksRegistration,
 		deploymentProfilesProvider,
 		deploymentProfilesRegistration,
+		serversProvider,
+		serversRegistration,
 		taskProviderRegistration
 	);
-
-	const placeholderProviders: JDeveloperTreeDataProvider[] = [];
-	for (const viewId of PLACEHOLDER_VIEW_IDS) {
-		const provider = new JDeveloperTreeDataProvider(viewId);
-		const registration = vscode.window.registerTreeDataProvider(viewId, provider);
-		placeholderProviders.push(provider);
-		context.subscriptions.push(provider, registration);
-	}
 
 	const workspaceFoldersListener = vscode.workspace.onDidChangeWorkspaceFolders(() => {
 		log(outputChannel, 'Workspace folders changed; refreshing JDeveloper discovery.');
 		void discoveryService.discoverAndRefresh();
+	});
+
+	const configListener = vscode.workspace.onDidChangeConfiguration((event) => {
+		if (
+			event.affectsConfiguration('jdeveloper.weblogicDomainHome') ||
+			event.affectsConfiguration('jdeveloper.weblogicAdminUrl') ||
+			event.affectsConfiguration('jdeveloper.weblogicHome') ||
+			event.affectsConfiguration('jdeveloper.jdeveloperHome')
+		) {
+			weblogicService.refreshDomains(true);
+		}
 	});
 
 	const openSettingsDisposable = vscode.commands.registerCommand('jdeveloper.openSettings', async () => {
@@ -142,9 +163,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		log(outputChannel, 'Command executed: jdeveloper.refresh');
 		adapterService.clearCache();
 		await discoveryService.discoverAndRefresh();
-		for (const provider of placeholderProviders) {
-			provider.refresh();
-		}
+		serversProvider.refresh();
 	});
 
 	const syncJavaProjectDisposable = vscode.commands.registerCommand(
@@ -227,6 +246,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				profile: target?.profile,
 				mode: 'deploy',
 			});
+			serversProvider.refresh();
 		}
 	);
 
@@ -239,6 +259,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				profile: target?.profile,
 				mode: 'deployNoCompile',
 			});
+			serversProvider.refresh();
 		}
 	);
 
@@ -251,6 +272,7 @@ export function activate(context: vscode.ExtensionContext): void {
 				profile: target?.profile,
 				mode: 'cleanAndDeploy',
 			});
+			serversProvider.refresh();
 		}
 	);
 
@@ -270,6 +292,130 @@ export function activate(context: vscode.ExtensionContext): void {
 			vscode.window.showInformationMessage('No active JDeveloper deployment is running.');
 		}
 	});
+
+	const startWebLogicDisposable = vscode.commands.registerCommand(
+		'jdeveloper.startWebLogic',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.startServer(target?.domain, { debugMode: false });
+		}
+	);
+
+	const startWebLogicDebugDisposable = vscode.commands.registerCommand(
+		'jdeveloper.startWebLogicDebug',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.startServer(target?.domain, { debugMode: true });
+		}
+	);
+
+	const stopWebLogicDisposable = vscode.commands.registerCommand(
+		'jdeveloper.stopWebLogic',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.stopServer(target?.domain);
+		}
+	);
+
+	const forceKillWebLogicDisposable = vscode.commands.registerCommand(
+		'jdeveloper.forceKillWebLogic',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.forceKillServer(target?.domain);
+		}
+	);
+
+	const openWebLogicConsoleDisposable = vscode.commands.registerCommand(
+		'jdeveloper.openWebLogicConsole',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.openAdminConsole(target?.domain);
+		}
+	);
+
+	const setActiveWebLogicDomainDisposable = vscode.commands.registerCommand(
+		'jdeveloper.setActiveWebLogicDomain',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.setActiveDomain(target?.domain);
+		}
+	);
+
+	const setWebLogicCredentialsDisposable = vscode.commands.registerCommand(
+		'jdeveloper.setWebLogicCredentials',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.setCredentials(target?.domain);
+		}
+	);
+
+	const clearWebLogicCredentialsDisposable = vscode.commands.registerCommand(
+		'jdeveloper.clearWebLogicCredentials',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.clearCredentials(target?.domain);
+		}
+	);
+
+	const refreshWebLogicAppsDisposable = vscode.commands.registerCommand(
+		'jdeveloper.refreshWebLogicApps',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.listDeployedApps(target?.domain, false);
+		}
+	);
+
+	const deployArchiveToWebLogicDisposable = vscode.commands.registerCommand(
+		'jdeveloper.deployArchiveToWebLogic',
+		async (target?: CommandTargetArg) => {
+			const archivePath =
+				target?.workspace && target?.profile
+					? resolveExpectedArchivePath(target.workspace, target.profile, target.project)
+					: undefined;
+			const appName = target?.profile
+				? target.profile.enterpriseAppName || target.profile.name
+				: target?.appName;
+			await weblogicService.deployArchiveToWebLogic({
+				domain: target?.domain,
+				archivePath,
+				appName,
+			});
+		}
+	);
+
+	const redeployWebLogicAppDisposable = vscode.commands.registerCommand(
+		'jdeveloper.redeployWebLogicApp',
+		async (target?: CommandTargetArg) => {
+			const appName =
+				target?.appName ??
+				(await vscode.window.showInputBox({
+					prompt: 'Enter the WebLogic application name to redeploy',
+					ignoreFocusOut: true,
+				}));
+			if (appName && appName.trim().length > 0) {
+				await weblogicService.redeployApp(target?.domain, appName.trim());
+			}
+		}
+	);
+
+	const undeployWebLogicAppDisposable = vscode.commands.registerCommand(
+		'jdeveloper.undeployWebLogicApp',
+		async (target?: CommandTargetArg) => {
+			const appName =
+				target?.appName ??
+				(await vscode.window.showInputBox({
+					prompt: 'Enter the WebLogic application name to undeploy',
+					ignoreFocusOut: true,
+				}));
+			if (appName && appName.trim().length > 0) {
+				await weblogicService.undeployApp(target?.domain, appName.trim());
+			}
+		}
+	);
+
+	const packageAndDeployToWebLogicDisposable = vscode.commands.registerCommand(
+		'jdeveloper.packageAndDeployToWebLogic',
+		async (target?: CommandTargetArg) => {
+			await weblogicService.packageAndDeployToWebLogic({
+				domain: target?.domain,
+				workspace: target?.workspace,
+				project: target?.project,
+				profile: target?.profile,
+			});
+			serversProvider.refresh();
+		}
+	);
 
 	const importApplicationDisposable = vscode.commands.registerCommand(
 		'jdeveloper.importApplication',
@@ -348,6 +494,7 @@ export function activate(context: vscode.ExtensionContext): void {
 
 	context.subscriptions.push(
 		workspaceFoldersListener,
+		configListener,
 		openSettingsDisposable,
 		refreshDisposable,
 		syncJavaProjectDisposable,
@@ -363,6 +510,19 @@ export function activate(context: vscode.ExtensionContext): void {
 		cleanAndDeployProfileDisposable,
 		revealArchiveDisposable,
 		cancelDeployDisposable,
+		startWebLogicDisposable,
+		startWebLogicDebugDisposable,
+		stopWebLogicDisposable,
+		forceKillWebLogicDisposable,
+		openWebLogicConsoleDisposable,
+		setActiveWebLogicDomainDisposable,
+		setWebLogicCredentialsDisposable,
+		clearWebLogicCredentialsDisposable,
+		refreshWebLogicAppsDisposable,
+		deployArchiveToWebLogicDisposable,
+		redeployWebLogicAppDisposable,
+		undeployWebLogicAppDisposable,
+		packageAndDeployToWebLogicDisposable,
 		importApplicationDisposable
 	);
 

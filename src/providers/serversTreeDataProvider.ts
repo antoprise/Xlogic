@@ -1,0 +1,355 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import * as vscode from 'vscode';
+import { resolveExpectedArchivePath } from '../core/deploy/ojdeployCommandBuilder';
+import {
+	JDeveloperDeploymentProfile,
+	JDeveloperProject,
+	JDeveloperWorkspace,
+} from '../core/models/jdeveloperModel';
+import { WebLogicDomainProfile } from '../core/weblogic/weblogicDomainInspector';
+import { ApplicationDiscoveryService } from '../services/applicationDiscoveryService';
+import {
+	WebLogicServerService,
+	WebLogicServerStatusInfo,
+} from '../services/weblogicServerService';
+
+export class ServerTreeItem extends vscode.TreeItem {
+	constructor(
+		label: string,
+		collapsibleState: vscode.TreeItemCollapsibleState,
+		readonly children: ServerTreeItem[] = [],
+		readonly domain?: WebLogicDomainProfile,
+		readonly appName?: string,
+		readonly workspace?: JDeveloperWorkspace,
+		readonly project?: JDeveloperProject,
+		readonly profile?: JDeveloperDeploymentProfile
+	) {
+		super(label, collapsibleState);
+	}
+}
+
+function formatStatusPresentation(
+	domain: WebLogicDomainProfile,
+	status: WebLogicServerStatusInfo,
+	isActive: boolean
+): {
+	description: string;
+	icon: vscode.ThemeIcon;
+	contextValue: string;
+} {
+	const activePrefix = isActive ? '★ ' : '';
+	const endpoint = `${domain.connectHost}:${domain.listenPort}`;
+
+	switch (status.state) {
+		case 'running': {
+			const debugTag = status.debugMode ? ` [Debug :${status.debugPort ?? 8453}]` : '';
+			return {
+				description: `${activePrefix}Running${debugTag} • ${endpoint}`,
+				icon: new vscode.ThemeIcon('server-process', new vscode.ThemeColor('testing.iconPassed')),
+				contextValue: 'jdeveloper.weblogicServer.running',
+			};
+		}
+		case 'runningExternal':
+			return {
+				description: `${activePrefix}Running (External) • ${endpoint}`,
+				icon: new vscode.ThemeIcon('server-process', new vscode.ThemeColor('testing.iconPassed')),
+				contextValue: 'jdeveloper.weblogicServer.runningExternal',
+			};
+		case 'starting':
+			return {
+				description: `${activePrefix}Starting... • ${endpoint}`,
+				icon: new vscode.ThemeIcon('sync~spin'),
+				contextValue: 'jdeveloper.weblogicServer.busy',
+			};
+		case 'stopping':
+			return {
+				description: `${activePrefix}Stopping... • ${endpoint}`,
+				icon: new vscode.ThemeIcon('sync~spin'),
+				contextValue: 'jdeveloper.weblogicServer.busy',
+			};
+		case 'portInUse':
+			return {
+				description: `${activePrefix}Stopped (Port ${domain.listenPort} in use)`,
+				icon: new vscode.ThemeIcon('warning', new vscode.ThemeColor('editorWarning.foreground')),
+				contextValue: 'jdeveloper.weblogicServer.portInUse',
+			};
+		case 'stopped':
+		default:
+			return {
+				description: `${activePrefix}Stopped • ${endpoint}`,
+				icon: new vscode.ThemeIcon('server'),
+				contextValue: 'jdeveloper.weblogicServer.stopped',
+			};
+	}
+}
+
+function buildDeploymentsGroup(
+	domain: WebLogicDomainProfile,
+	liveApps: readonly string[] | undefined
+): ServerTreeItem {
+	const items: ServerTreeItem[] = [];
+
+	if (liveApps !== undefined) {
+		for (const appName of liveApps) {
+			const leaf = new ServerTreeItem(
+				appName,
+				vscode.TreeItemCollapsibleState.None,
+				[],
+				domain,
+				appName
+			);
+			leaf.description = 'deployed (live)';
+			leaf.tooltip = `Application: ${appName}\nTarget: ${domain.adminServerName}\nSource: weblogic.Deployer -listapps`;
+			leaf.iconPath = new vscode.ThemeIcon('layers');
+			leaf.contextValue = 'jdeveloper.weblogicDeployedApp';
+			items.push(leaf);
+		}
+	} else {
+		for (const app of domain.apps) {
+			const leaf = new ServerTreeItem(
+				app.name,
+				vscode.TreeItemCollapsibleState.None,
+				[],
+				domain,
+				app.name
+			);
+			leaf.description = app.moduleType ? `${app.moduleType} (config.xml)` : 'config.xml';
+			leaf.tooltip = [
+				`Application: ${app.name}`,
+				app.moduleType ? `Module Type: ${app.moduleType}` : undefined,
+				app.target ? `Target: ${app.target}` : undefined,
+				app.sourcePath ? `Source: ${app.sourcePath}` : undefined,
+			]
+				.filter((line): line is string => line !== undefined)
+				.join('\n');
+			leaf.iconPath = new vscode.ThemeIcon('layers');
+			leaf.contextValue = 'jdeveloper.weblogicDeployedApp';
+			items.push(leaf);
+		}
+	}
+
+	const group = new ServerTreeItem(
+		`Deployments (${items.length})`,
+		items.length > 0
+			? vscode.TreeItemCollapsibleState.Collapsed
+			: vscode.TreeItemCollapsibleState.None,
+		items,
+		domain
+	);
+	group.description = liveApps !== undefined ? 'live' : 'config.xml';
+	group.iconPath = new vscode.ThemeIcon('cloud-upload');
+	group.contextValue = 'jdeveloper.weblogicDeploymentsGroup';
+	return group;
+}
+
+function buildQuickDeployGroup(
+	domain: WebLogicDomainProfile,
+	workspaces: readonly JDeveloperWorkspace[]
+): ServerTreeItem | undefined {
+	const items: ServerTreeItem[] = [];
+
+	for (const workspace of workspaces) {
+		for (const profile of workspace.deploymentProfiles) {
+			if (profile.profileType !== 'ear' && profile.profileType !== 'war') {
+				continue;
+			}
+			const expectedPath = resolveExpectedArchivePath(workspace, profile);
+			const exists = expectedPath !== undefined && fs.existsSync(expectedPath);
+			const leaf = new ServerTreeItem(
+				profile.name,
+				vscode.TreeItemCollapsibleState.None,
+				[],
+				domain,
+				profile.enterpriseAppName || profile.name,
+				workspace,
+				undefined,
+				profile
+			);
+			const fileLabel = profile.archivePath ? path.basename(profile.archivePath) : profile.name;
+			leaf.description = `${profile.profileType.toUpperCase()} • ${fileLabel}${exists ? ' (ready)' : ''}`;
+			leaf.tooltip = [
+				`Quick Deploy: ${profile.name} → ${domain.adminServerName}`,
+				`Application: ${workspace.name}`,
+				expectedPath ? `Archive: ${expectedPath}` : undefined,
+				`Status: ${exists ? 'Archive exists on disk' : 'Will package via ojdeploy64 first'}`,
+			]
+				.filter((line): line is string => line !== undefined)
+				.join('\n');
+			leaf.iconPath = new vscode.ThemeIcon('rocket');
+			leaf.contextValue = 'jdeveloper.weblogicQuickDeployItem';
+			items.push(leaf);
+		}
+
+		for (const project of workspace.projects) {
+			for (const profile of project.deploymentProfiles) {
+				if (profile.profileType !== 'ear' && profile.profileType !== 'war') {
+					continue;
+				}
+				const expectedPath = resolveExpectedArchivePath(workspace, profile, project);
+				const exists = expectedPath !== undefined && fs.existsSync(expectedPath);
+				const leaf = new ServerTreeItem(
+					profile.name,
+					vscode.TreeItemCollapsibleState.None,
+					[],
+					domain,
+					profile.enterpriseAppName || profile.name,
+					workspace,
+					project,
+					profile
+				);
+				const fileLabel = profile.archivePath
+					? path.basename(profile.archivePath)
+					: profile.name;
+				leaf.description = `${profile.profileType.toUpperCase()} • ${fileLabel}${exists ? ' (ready)' : ''}`;
+				leaf.tooltip = [
+					`Quick Deploy: ${profile.name} [${project.name}] → ${domain.adminServerName}`,
+					expectedPath ? `Archive: ${expectedPath}` : undefined,
+					`Status: ${exists ? 'Archive exists on disk' : 'Will package via ojdeploy64 first'}`,
+				]
+					.filter((line): line is string => line !== undefined)
+					.join('\n');
+				leaf.iconPath = new vscode.ThemeIcon('rocket');
+				leaf.contextValue = 'jdeveloper.weblogicQuickDeployItem';
+				items.push(leaf);
+			}
+		}
+	}
+
+	if (items.length === 0) {
+		return undefined;
+	}
+
+	const group = new ServerTreeItem(
+		`Workspace Archives (${items.length})`,
+		vscode.TreeItemCollapsibleState.Collapsed,
+		items,
+		domain
+	);
+	group.description = 'Quick Deploy';
+	group.iconPath = new vscode.ThemeIcon('file-zip');
+	group.contextValue = 'jdeveloper.weblogicQuickDeployGroup';
+	return group;
+}
+
+function buildDataSourcesGroup(domain: WebLogicDomainProfile): ServerTreeItem {
+	const items = domain.dataSources.map((ds) => {
+		const leaf = new ServerTreeItem(
+			ds.name,
+			vscode.TreeItemCollapsibleState.None,
+			[],
+			domain
+		);
+		if (ds.target) {
+			leaf.description = ds.target;
+		}
+		leaf.tooltip = `JDBC Data Source: ${ds.name}${ds.target ? `\nTarget: ${ds.target}` : ''}`;
+		leaf.iconPath = new vscode.ThemeIcon('database');
+		leaf.contextValue = 'jdeveloper.weblogicDataSource';
+		return leaf;
+	});
+
+	const group = new ServerTreeItem(
+		`Data Sources (${items.length})`,
+		items.length > 0
+			? vscode.TreeItemCollapsibleState.Collapsed
+			: vscode.TreeItemCollapsibleState.None,
+		items,
+		domain
+	);
+	group.iconPath = new vscode.ThemeIcon('database');
+	group.contextValue = 'jdeveloper.weblogicDataSourcesGroup';
+	return group;
+}
+
+export class ServersTreeDataProvider
+	implements vscode.TreeDataProvider<ServerTreeItem>, vscode.Disposable
+{
+	private readonly _onDidChangeTreeData = new vscode.EventEmitter<
+		ServerTreeItem | undefined | void
+	>();
+	readonly onDidChangeTreeData = this._onDidChangeTreeData.event;
+
+	private readonly weblogicListener: vscode.Disposable;
+	private readonly discoveryListener: vscode.Disposable;
+
+	constructor(
+		private readonly weblogicService: WebLogicServerService,
+		private readonly discoveryService: ApplicationDiscoveryService
+	) {
+		this.weblogicListener = this.weblogicService.onDidChange(() => {
+			this._onDidChangeTreeData.fire();
+		});
+		this.discoveryListener = this.discoveryService.onDidChange(() => {
+			this._onDidChangeTreeData.fire();
+		});
+	}
+
+	refresh(): void {
+		this.weblogicService.refreshDomains(true);
+		this._onDidChangeTreeData.fire();
+	}
+
+	getTreeItem(element: ServerTreeItem): vscode.TreeItem {
+		return element;
+	}
+
+	getChildren(element?: ServerTreeItem): vscode.ProviderResult<ServerTreeItem[]> {
+		if (element) {
+			return element.children;
+		}
+
+		const domains = this.weblogicService.getDomains();
+		if (domains.length === 0) {
+			return [];
+		}
+
+		const workspaces = this.discoveryService.getWorkspaces();
+		return domains.map((domain, index) => {
+			const status = this.weblogicService.getServerStatus(domain);
+			const isActive = this.weblogicService.isActiveDomain(domain);
+			const presentation = formatStatusPresentation(domain, status, isActive);
+
+			const children: ServerTreeItem[] = [
+				buildDeploymentsGroup(domain, this.weblogicService.getLiveDeployedApps(domain.id)),
+			];
+
+			const quickDeploy = buildQuickDeployGroup(domain, workspaces);
+			if (quickDeploy) {
+				children.push(quickDeploy);
+			}
+
+			children.push(buildDataSourcesGroup(domain));
+
+			const node = new ServerTreeItem(
+				`${domain.adminServerName} · ${domain.displayName}`,
+				index === 0 || isActive
+					? vscode.TreeItemCollapsibleState.Expanded
+					: vscode.TreeItemCollapsibleState.Collapsed,
+				children,
+				domain
+			);
+			node.description = presentation.description;
+			node.iconPath = presentation.icon;
+			node.contextValue = presentation.contextValue;
+			node.tooltip = [
+				`Server: ${domain.adminServerName}`,
+				`Domain: ${domain.domainName}${domain.domainVersion ? ` (${domain.domainVersion})` : ''}`,
+				`Home: ${domain.domainHome}`,
+				`Admin URL: ${this.weblogicService.getEffectiveAdminUrl(domain)}`,
+				`Console: ${domain.consoleUrl}`,
+				`SSL: ${domain.sslEnabled ? `enabled (${domain.sslListenPort ?? 7002})` : 'disabled'}`,
+				`boot.properties: ${domain.hasBootProperties ? 'present (headless start ready)' : 'not found'}`,
+				`Data Sources: ${domain.dataSources.length}`,
+				isActive ? 'Role: Active Domain' : 'Right-click to "Set as Active WebLogic Domain"',
+			].join('\n');
+			return node;
+		});
+	}
+
+	dispose(): void {
+		this.weblogicListener.dispose();
+		this.discoveryListener.dispose();
+		this._onDidChangeTreeData.dispose();
+	}
+}

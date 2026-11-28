@@ -138,19 +138,19 @@
       },
       {
         "command": "jdeveloper.deployProfile",
-        "title": "Deploy / Package Profile",
+        "title": "Package Archive Only (.ear/.war/.jar)",
         "category": "JDeveloper",
         "icon": "$(package)"
       },
       {
         "command": "jdeveloper.deployProfileNoCompile",
-        "title": "Deploy / Package (No Compile)",
+        "title": "Package Archive Only (No Compile)",
         "category": "JDeveloper",
         "icon": "$(zap)"
       },
       {
         "command": "jdeveloper.cleanAndDeployProfile",
-        "title": "Clean & Deploy / Package",
+        "title": "Clean & Package Archive Only",
         "category": "JDeveloper",
         "icon": "$(refresh)"
       },
@@ -165,6 +165,84 @@
         "title": "Cancel Active Deploy",
         "category": "JDeveloper",
         "icon": "$(stop-circle)"
+      },
+      {
+        "command": "jdeveloper.startWebLogic",
+        "title": "Start WebLogic Server",
+        "category": "JDeveloper",
+        "icon": "$(play)"
+      },
+      {
+        "command": "jdeveloper.startWebLogicDebug",
+        "title": "Start WebLogic Server (Debug Mode)",
+        "category": "JDeveloper",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "jdeveloper.stopWebLogic",
+        "title": "Stop WebLogic Server",
+        "category": "JDeveloper",
+        "icon": "$(debug-stop)"
+      },
+      {
+        "command": "jdeveloper.forceKillWebLogic",
+        "title": "Force Kill WebLogic Server",
+        "category": "JDeveloper",
+        "icon": "$(close)"
+      },
+      {
+        "command": "jdeveloper.openWebLogicConsole",
+        "title": "Open WebLogic Admin Console",
+        "category": "JDeveloper",
+        "icon": "$(globe)"
+      },
+      {
+        "command": "jdeveloper.setActiveWebLogicDomain",
+        "title": "Set as Active WebLogic Domain",
+        "category": "JDeveloper",
+        "icon": "$(star-full)"
+      },
+      {
+        "command": "jdeveloper.setWebLogicCredentials",
+        "title": "Set WebLogic Credentials",
+        "category": "JDeveloper",
+        "icon": "$(key)"
+      },
+      {
+        "command": "jdeveloper.clearWebLogicCredentials",
+        "title": "Clear WebLogic Credentials",
+        "category": "JDeveloper",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "jdeveloper.refreshWebLogicApps",
+        "title": "Refresh Deployed Applications",
+        "category": "JDeveloper",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "jdeveloper.deployArchiveToWebLogic",
+        "title": "Deploy Archive to WebLogic...",
+        "category": "JDeveloper",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "jdeveloper.redeployWebLogicApp",
+        "title": "Redeploy Application",
+        "category": "JDeveloper",
+        "icon": "$(cloud-upload)"
+      },
+      {
+        "command": "jdeveloper.undeployWebLogicApp",
+        "title": "Undeploy Application",
+        "category": "JDeveloper",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "jdeveloper.packageAndDeployToWebLogic",
+        "title": "Package & Deploy to WebLogic",
+        "category": "JDeveloper",
+        "icon": "$(rocket)"
       }
     ],
     "taskDefinitions": [
@@ -292,6 +370,116 @@
           "command": "jdeveloper.revealArchive",
           "when": "view == jdeveloper.deploymentProfiles && viewItem == jdeveloper.deploymentProfile",
           "group": "2_artifact@1"
+        },
+        {
+          "command": "jdeveloper.packageAndDeployToWebLogic",
+          "when": "view == jdeveloper.deploymentProfiles && viewItem == jdeveloper.deploymentProfile",
+          "group": "3_weblogic@1"
+        },
+        {
+          "command": "jdeveloper.startWebLogic",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicServer.stopped",
+          "group": "inline@1"
+        },
+        {
+          "command": "jdeveloper.stopWebLogic",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal)",
+          "group": "inline@1"
+        },
+        {
+          "command": "jdeveloper.forceKillWebLogic",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicServer.busy",
+          "group": "inline@1"
+        },
+        {
+          "command": "jdeveloper.openWebLogicConsole",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "group": "inline@2"
+        },
+        {
+          "command": "jdeveloper.startWebLogic",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "group": "1_lifecycle@1"
+        },
+        {
+          "command": "jdeveloper.startWebLogicDebug",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "group": "1_lifecycle@2"
+        },
+        {
+          "command": "jdeveloper.stopWebLogic",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.busy)",
+          "group": "1_lifecycle@3"
+        },
+        {
+          "command": "jdeveloper.forceKillWebLogic",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.busy)",
+          "group": "1_lifecycle@4"
+        },
+        {
+          "command": "jdeveloper.openWebLogicConsole",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.busy || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "group": "2_deploy@1"
+        },
+        {
+          "command": "jdeveloper.deployArchiveToWebLogic",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.stopped)",
+          "group": "2_deploy@2"
+        },
+        {
+          "command": "jdeveloper.refreshWebLogicApps",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal)",
+          "group": "2_deploy@3"
+        },
+        {
+          "command": "jdeveloper.setActiveWebLogicDomain",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.busy || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "group": "3_config@1"
+        },
+        {
+          "command": "jdeveloper.setWebLogicCredentials",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.busy || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "group": "3_config@2"
+        },
+        {
+          "command": "jdeveloper.clearWebLogicCredentials",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.busy || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "group": "3_config@3"
+        },
+        {
+          "command": "jdeveloper.refreshWebLogicApps",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicDeploymentsGroup",
+          "group": "inline@1"
+        },
+        {
+          "command": "jdeveloper.redeployWebLogicApp",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicDeployedApp",
+          "group": "1_app@1"
+        },
+        {
+          "command": "jdeveloper.undeployWebLogicApp",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicDeployedApp",
+          "group": "inline@1"
+        },
+        {
+          "command": "jdeveloper.undeployWebLogicApp",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicDeployedApp",
+          "group": "1_app@2"
+        },
+        {
+          "command": "jdeveloper.packageAndDeployToWebLogic",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicQuickDeployItem",
+          "group": "inline@1"
+        },
+        {
+          "command": "jdeveloper.packageAndDeployToWebLogic",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicQuickDeployItem",
+          "group": "1_quick@1"
+        },
+        {
+          "command": "jdeveloper.deployArchiveToWebLogic",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicQuickDeployItem",
+          "group": "1_quick@2"
         }
       ]
     },
@@ -312,6 +500,26 @@
           "type": "string",
           "default": "",
           "description": "Path to the Oracle WebLogic Server installation directory."
+        },
+        "jdeveloper.weblogicDomainHome": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the active WebLogic Domain directory. Leave empty to auto-detect local JDeveloper DefaultDomain."
+        },
+        "jdeveloper.weblogicAdminUrl": {
+          "type": "string",
+          "default": "",
+          "description": "Optional override for the WebLogic Admin Server URL (e.g., t3://127.0.0.1:7101). Derived from config.xml when empty."
+        },
+        "jdeveloper.weblogicUsername": {
+          "type": "string",
+          "default": "weblogic",
+          "description": "WebLogic Admin username used by weblogic.Deployer and graceful shutdown. Password is stored securely in VS Code SecretStorage."
+        },
+        "jdeveloper.weblogicDebugPort": {
+          "type": "number",
+          "default": 8453,
+          "description": "JDWP remote debug port used when starting WebLogic Server in Debug Mode."
         }
       }
     }
