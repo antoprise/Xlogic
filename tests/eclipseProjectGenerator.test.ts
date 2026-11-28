@@ -8,6 +8,7 @@ import {
 	DEFAULT_OUTPUT_DIR,
 	detectUnmanagedConflicts,
 	ensureGitInfoExclude,
+	findInvalidPackageDirectories,
 	generateProjectAdapterPlan,
 	isManagedGeneratedContent,
 	updateGitInfoExcludeContent,
@@ -165,6 +166,10 @@ describe('eclipseProjectGenerator', () => {
 		const webClasspath = webPlan.files.find((f) => f.filePath.endsWith('.classpath'))?.content ?? '';
 		assert.ok(webClasspath.includes('combineaccessrules="false" kind="src" path="/CoreModule"'));
 		assert.ok(webClasspath.includes('exported="true" kind="lib"'));
+		assert.ok(webClasspath.indexOf('JavaSE-1.8') < webClasspath.indexOf('kind="lib"'));
+		if (process.platform === 'win32') {
+			assert.equal(/kind="lib" path="[a-z]:\//.test(webClasspath), false);
+		}
 	});
 
 	it('detects unmanaged files via marker comment and updates .git/info/exclude idempotently', () => {
@@ -219,5 +224,65 @@ describe('eclipseProjectGenerator', () => {
 		assert.ok(!replaced.includes('CoreModule/.project'));
 		assert.ok(replaced.includes('WebModule/.project'));
 		assert.ok(replaced.includes('*.bak'));
+	});
+
+	it('detects non-excluded dot-named directories containing .java files as invalid package dirs', () => {
+		const wsRoot = createTempDir('jdev-dotpkg-');
+		const projRoot = path.join(wsRoot, 'WebService');
+
+		// 1. Invalid dot-named folder with .java source
+		const invalidDir = path.join(projRoot, 'src', 'customs.cfsapi.resource');
+		fs.mkdirSync(invalidDir, { recursive: true });
+		fs.writeFileSync(path.join(invalidDir, 'CFSService.java'), 'package customs.cfsapi.resource;\nclass CFSService {}\n');
+
+		// 2. Resource-only dot-named folder (no .java) -> should NOT be reported
+		const resourceDotDir = path.join(projRoot, 'src', 'config.resources');
+		fs.mkdirSync(resourceDotDir, { recursive: true });
+		fs.writeFileSync(path.join(resourceDotDir, 'app.properties'), 'key=value\n');
+
+		// 3. Hidden / Java EE metadata folders -> should NOT be reported
+		const hiddenDir = path.join(projRoot, 'src', '.svn');
+		fs.mkdirSync(hiddenDir, { recursive: true });
+		fs.writeFileSync(path.join(hiddenDir, 'Cached.java'), 'class Cached {}\n');
+
+		const metaInfDir = path.join(projRoot, 'src', 'META-INF');
+		fs.mkdirSync(metaInfDir, { recursive: true });
+		fs.writeFileSync(path.join(metaInfDir, 'Foo.java'), 'class Foo {}\n');
+
+		// 4. Excluded dot-named folder with .java -> should NOT be reported
+		const excludedDotDir = path.join(projRoot, 'src', 'legacy.backup');
+		fs.mkdirSync(excludedDotDir, { recursive: true });
+		fs.writeFileSync(path.join(excludedDotDir, 'Old.java'), 'class Old {}\n');
+
+		const directResult = findInvalidPackageDirectories(projRoot, 'src/', ['legacy.backup/']);
+		assert.deepEqual(directResult, ['src/customs.cfsapi.resource']);
+
+		const proj: JDeveloperProject = {
+			name: 'WebService',
+			filePath: path.join(projRoot, 'WebService.jpr'),
+			rootDir: projRoot,
+			technologyScope: ['Java'],
+			sourcePaths: ['src/'],
+			sourcePatternFilters: ['-legacy.backup', '+**'],
+			webContentPaths: [],
+			encoding: 'UTF-8',
+			libraries: [],
+			projectDependencies: [],
+			deploymentProfiles: [],
+			warnings: [],
+		};
+
+		const workspace: JDeveloperWorkspace = {
+			name: 'DotPkgApp',
+			filePath: path.join(wsRoot, 'DotPkgApp.jws'),
+			rootDir: wsRoot,
+			applicationSrcPaths: [],
+			projects: [proj],
+			deploymentProfiles: [],
+			warnings: [],
+		};
+
+		const plan = generateProjectAdapterPlan(workspace, proj);
+		assert.deepEqual(plan.invalidPackageDirs, ['src/customs.cfsapi.resource']);
 	});
 });

@@ -233,3 +233,38 @@ export function parseManifestClassPath(manifestText: string, jarFilePath: string
 
 	return resolvedPaths;
 }
+
+export function jarContainsAnyPackage(
+	jarPath: string,
+	packagePrefixes: ReadonlySet<string>
+): boolean {
+	if (packagePrefixes.size === 0) {
+		return false;
+	}
+
+	let fd: number | undefined;
+	try {
+		fd = fs.openSync(jarPath, 'r');
+		const fileSize = fs.fstatSync(fd).size;
+		const entries = readCentralDirectory(fd, fileSize);
+		for (const entry of entries) {
+			if (!entry.name.endsWith('.class')) {
+				continue;
+			}
+			const lastSlash = entry.name.lastIndexOf('/');
+			if (lastSlash > 0) {
+				const pkgPrefix = entry.name.slice(0, lastSlash + 1);
+				if (packagePrefixes.has(pkgPrefix)) {
+					return true;
+				}
+			}
+		}
+		return false;
+	} catch {
+		return false;
+	} finally {
+		if (fd !== undefined) {
+			fs.closeSync(fd);
+		}
+	}
+}

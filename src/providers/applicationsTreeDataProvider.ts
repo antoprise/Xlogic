@@ -14,7 +14,8 @@ export class ApplicationTreeItem extends vscode.TreeItem {
 		label: string,
 		collapsibleState: vscode.TreeItemCollapsibleState,
 		readonly children: ApplicationTreeItem[] = [],
-		readonly workspace?: JDeveloperWorkspace
+		readonly workspace?: JDeveloperWorkspace,
+		readonly project?: JDeveloperProject
 	) {
 		super(label, collapsibleState);
 	}
@@ -162,13 +163,18 @@ function isProjectJavaSynced(projectRootDir: string): boolean {
 	}
 }
 
-function buildProjectNode(project: JDeveloperProject): ApplicationTreeItem {
+function buildProjectNode(
+	workspace: JDeveloperWorkspace,
+	project: JDeveloperProject
+): ApplicationTreeItem {
 	const children = buildProjectChildren(project);
 	const synced = isProjectJavaSynced(project.rootDir);
 	const node = new ApplicationTreeItem(
 		project.name,
 		vscode.TreeItemCollapsibleState.Collapsed,
-		children
+		children,
+		workspace,
+		project
 	);
 	const techSummary = project.technologyScope.slice(0, 3).join(', ');
 	node.description = techSummary
@@ -192,7 +198,9 @@ function buildProjectNode(project: JDeveloperProject): ApplicationTreeItem {
 }
 
 function buildApplicationNode(workspace: JDeveloperWorkspace): ApplicationTreeItem {
-	const children: ApplicationTreeItem[] = workspace.projects.map(buildProjectNode);
+	const children: ApplicationTreeItem[] = workspace.projects.map((project) =>
+		buildProjectNode(workspace, project)
+	);
 
 	if (workspace.warnings.length > 0) {
 		const warningChildren = workspace.warnings.map((warning) =>

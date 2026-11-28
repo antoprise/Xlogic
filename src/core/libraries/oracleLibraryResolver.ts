@@ -3,6 +3,7 @@ import * as path from 'path';
 import { XMLParser } from 'fast-xml-parser';
 import { isRecord } from '../xml/jdevXmlHelper';
 import {
+	jarContainsAnyPackage,
 	parseManifestClassPath,
 	readJarEntry,
 	readJarManifestInfo,
@@ -26,6 +27,7 @@ export interface OracleLibraryDefinition {
 		path: string;
 		expandManifest: boolean;
 	}>;
+	exportedPackages?: ReadonlySet<string>;
 }
 
 export interface OracleLibraryResolutionResult {
@@ -46,7 +48,8 @@ const libraryFileParser = new XMLParser({
 	parseAttributeValue: false,
 	parseTagValue: false,
 	trimValues: true,
-	isArray: (tagName: string): boolean => tagName === 'classpath',
+	isArray: (tagName: string): boolean =>
+		tagName === 'classpath' || tagName === 'export-specification',
 });
 
 const extensionLibrariesParser = new XMLParser({
@@ -307,6 +310,47 @@ function collectExtensionJarDirs(oracleHome: string, jdevHome: string): string[]
 	return Array.from(dirs);
 }
 
+function loadExportedPackages(
+	rawSpecs: unknown,
+	libDir: string
+): ReadonlySet<string> | undefined {
+	if (!Array.isArray(rawSpecs) || rawSpecs.length === 0) {
+		return undefined;
+	}
+
+	const packages = new Set<string>();
+	for (const spec of rawSpecs) {
+		let specName: string | undefined;
+		if (typeof spec === 'string') {
+			specName = spec.trim();
+		} else if (isRecord(spec) && typeof spec['#text'] === 'string') {
+			specName = spec['#text'].trim();
+		}
+		if (!specName) {
+			continue;
+		}
+
+		const exportsPath = path.resolve(libDir, specName);
+		if (!fs.existsSync(exportsPath)) {
+			continue;
+		}
+
+		try {
+			const content = fs.readFileSync(exportsPath, 'utf8');
+			for (const match of content.matchAll(/<package\s+name="([^"]+)"/g)) {
+				const pkgName = match[1].trim();
+				if (pkgName.length > 0) {
+					packages.add(`${pkgName.replace(/\./g, '/')}/`);
+				}
+			}
+		} catch {
+			// Skip unreadable .exports files non-fatally
+		}
+	}
+
+	return packages.size > 0 ? packages : undefined;
+}
+
 function parseLibraryFiles(
 	libDirs: readonly string[],
 	macros: Map<string, string>,
@@ -335,7 +379,11 @@ function parseLibraryFiles(
 				}
 				const entries = extractClasspathItems(libNode.classpath, libDir, macros);
 				if (entries.length > 0 && !definitions.has(name)) {
-					definitions.set(name, { name, sourceFile: filePath, entries });
+					const exportedPackages = loadExportedPackages(
+						libNode['export-specification'],
+						libDir
+					);
+					definitions.set(name, { name, sourceFile: filePath, entries, exportedPackages });
 				}
 			} catch {
 				// Skip malformed .library files non-fatally
@@ -464,14 +512,43 @@ export class OracleLibraryResolver {
 				}
 
 				if (entry.expandManifest && entry.path.toLowerCase().endsWith('.jar')) {
-					this.expandJarIfUmbrella(
-						entry.path,
-						0,
-						expandedVisited,
-						addedJarKeys,
-						jars,
-						stats
-					);
+					const entryInfo = this.getCachedManifestInfo(path.resolve(entry.path));
+					const isUmbrella = !entryInfo.hasClassFiles && Boolean(entryInfo.manifestText);
+
+					if (isUmbrella && def.exportedPackages && def.exportedPackages.size > 0) {
+						const expandedCandidates: string[] = [];
+						const localAdded = new Set<string>();
+						const localVisited = new Set<string>();
+						this.expandJarIfUmbrella(
+							entry.path,
+							0,
+							localVisited,
+							localAdded,
+							expandedCandidates,
+							stats
+						);
+
+						const filtered = expandedCandidates.filter((jar) =>
+							jarContainsAnyPackage(jar, def.exportedPackages!)
+						);
+						const selected = filtered.length > 0 ? filtered : expandedCandidates;
+						for (const jar of selected) {
+							const key = normalizeKey(jar);
+							if (!addedJarKeys.has(key)) {
+								addedJarKeys.add(key);
+								jars.push(path.resolve(jar));
+							}
+						}
+					} else {
+						this.expandJarIfUmbrella(
+							entry.path,
+							0,
+							expandedVisited,
+							addedJarKeys,
+							jars,
+							stats
+						);
+					}
 				} else {
 					const key = normalizeKey(entry.path);
 					if (!addedJarKeys.has(key)) {

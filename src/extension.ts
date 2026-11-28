@@ -1,15 +1,21 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { JDeveloperProject, JDeveloperWorkspace } from './core/models/jdeveloperModel';
 import { JDeveloperTreeDataProvider } from './jdeveloperTreeDataProvider';
 import {
 	ApplicationsTreeDataProvider,
 	ApplicationTreeItem,
 } from './providers/applicationsTreeDataProvider';
+import { BuildTasksTreeDataProvider } from './providers/buildTasksTreeDataProvider';
+import {
+	JDEVELOPER_TASK_TYPE,
+	JDeveloperTaskProvider,
+} from './providers/jdeveloperTaskProvider';
 import { ApplicationDiscoveryService } from './services/applicationDiscoveryService';
+import { BuildService } from './services/buildService';
 import { JavaProjectAdapterService } from './services/javaProjectAdapterService';
 
 const PLACEHOLDER_VIEW_IDS = [
-	'jdeveloper.buildTasks',
 	'jdeveloper.deploymentProfiles',
 	'jdeveloper.servers',
 ] as const;
@@ -20,6 +26,11 @@ const COMPANION_EXTENSION_IDS = [
 	'vscjava.vscode-java-dependency',
 	'redhat.vscode-xml',
 ] as const;
+
+interface CommandTargetArg {
+	workspace?: JDeveloperWorkspace;
+	project?: JDeveloperProject;
+}
 
 function log(channel: vscode.OutputChannel, message: string): void {
 	const timestamp = new Date().toISOString();
@@ -59,17 +70,39 @@ export function activate(context: vscode.ExtensionContext): void {
 	const outputChannel = vscode.window.createOutputChannel('JDeveloper Tools');
 	context.subscriptions.push(outputChannel);
 
-	log(outputChannel, 'Activating JDeveloper Tools (Phase 2: Java Project Adapter).');
+	log(outputChannel, 'Activating JDeveloper Tools (Phase 3: Build Engine).');
 	logCompanionExtensions(outputChannel);
 
 	const discoveryService = new ApplicationDiscoveryService(outputChannel);
 	const adapterService = new JavaProjectAdapterService(outputChannel, discoveryService);
+	const buildService = new BuildService(outputChannel, discoveryService);
+
 	const applicationsProvider = new ApplicationsTreeDataProvider(discoveryService);
 	const applicationsRegistration = vscode.window.registerTreeDataProvider(
 		'jdeveloper.applications',
 		applicationsProvider
 	);
-	context.subscriptions.push(discoveryService, applicationsProvider, applicationsRegistration);
+
+	const buildTasksProvider = new BuildTasksTreeDataProvider(discoveryService);
+	const buildTasksRegistration = vscode.window.registerTreeDataProvider(
+		'jdeveloper.buildTasks',
+		buildTasksProvider
+	);
+
+	const taskProviderRegistration = vscode.tasks.registerTaskProvider(
+		JDEVELOPER_TASK_TYPE,
+		new JDeveloperTaskProvider(discoveryService)
+	);
+
+	context.subscriptions.push(
+		discoveryService,
+		buildService,
+		applicationsProvider,
+		applicationsRegistration,
+		buildTasksProvider,
+		buildTasksRegistration,
+		taskProviderRegistration
+	);
 
 	const placeholderProviders: JDeveloperTreeDataProvider[] = [];
 	for (const viewId of PLACEHOLDER_VIEW_IDS) {
@@ -106,6 +139,68 @@ export function activate(context: vscode.ExtensionContext): void {
 			applicationsProvider.refresh();
 		}
 	);
+
+	const makeAppDisposable = vscode.commands.registerCommand(
+		'jdeveloper.makeApplication',
+		async (target?: CommandTargetArg) => {
+			await buildService.runBuild({ workspace: target?.workspace, action: 'make' });
+		}
+	);
+
+	const rebuildAppDisposable = vscode.commands.registerCommand(
+		'jdeveloper.rebuildApplication',
+		async (target?: CommandTargetArg) => {
+			await buildService.runBuild({ workspace: target?.workspace, action: 'rebuild' });
+		}
+	);
+
+	const cleanAppDisposable = vscode.commands.registerCommand(
+		'jdeveloper.cleanApplication',
+		async (target?: CommandTargetArg) => {
+			await buildService.runClean({ workspace: target?.workspace });
+		}
+	);
+
+	const makeProjDisposable = vscode.commands.registerCommand(
+		'jdeveloper.makeProject',
+		async (target?: CommandTargetArg) => {
+			await buildService.runBuild({
+				workspace: target?.workspace,
+				project: target?.project,
+				requireProject: true,
+				action: 'make',
+			});
+		}
+	);
+
+	const rebuildProjDisposable = vscode.commands.registerCommand(
+		'jdeveloper.rebuildProject',
+		async (target?: CommandTargetArg) => {
+			await buildService.runBuild({
+				workspace: target?.workspace,
+				project: target?.project,
+				requireProject: true,
+				action: 'rebuild',
+			});
+		}
+	);
+
+	const cleanProjDisposable = vscode.commands.registerCommand(
+		'jdeveloper.cleanProject',
+		async (target?: CommandTargetArg) => {
+			await buildService.runClean({
+				workspace: target?.workspace,
+				project: target?.project,
+				requireProject: true,
+			});
+		}
+	);
+
+	const cancelBuildDisposable = vscode.commands.registerCommand('jdeveloper.cancelBuild', () => {
+		if (!buildService.cancelActiveBuild()) {
+			vscode.window.showInformationMessage('No active JDeveloper build is running.');
+		}
+	});
 
 	const importApplicationDisposable = vscode.commands.registerCommand(
 		'jdeveloper.importApplication',
@@ -156,10 +251,18 @@ export function activate(context: vscode.ExtensionContext): void {
 
 			const choice = await vscode.window.showInformationMessage(
 				`Application "${workspace.name}" is outside the current VS Code workspace. Open its folder so Red Hat Java can index it?`,
+				'Open in Current Window',
 				'Add Folder to Workspace',
 				'Open in New Window'
 			);
-			if (choice === 'Add Folder to Workspace') {
+			if (choice === 'Open in Current Window') {
+				log(outputChannel, `Opening JDeveloper application folder in current window: ${workspace.rootDir}`);
+				await vscode.commands.executeCommand(
+					'vscode.openFolder',
+					vscode.Uri.file(workspace.rootDir),
+					{ forceNewWindow: false }
+				);
+			} else if (choice === 'Add Folder to Workspace') {
 				vscode.workspace.updateWorkspaceFolders(existingFolders.length, 0, {
 					uri: vscode.Uri.file(workspace.rootDir),
 					name: workspace.name,
@@ -179,6 +282,13 @@ export function activate(context: vscode.ExtensionContext): void {
 		openSettingsDisposable,
 		refreshDisposable,
 		syncJavaProjectDisposable,
+		makeAppDisposable,
+		rebuildAppDisposable,
+		cleanAppDisposable,
+		makeProjDisposable,
+		rebuildProjDisposable,
+		cleanProjDisposable,
+		cancelBuildDisposable,
 		importApplicationDisposable
 	);
 

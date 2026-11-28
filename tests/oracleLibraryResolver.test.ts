@@ -9,6 +9,7 @@ import {
 	resolveOracleHomes,
 } from '../src/core/libraries/oracleLibraryResolver';
 import {
+	jarContainsAnyPackage,
 	parseManifestClassPath,
 	readJarEntry,
 	readJarManifestInfo,
@@ -278,5 +279,60 @@ describe('OracleLibraryResolver', () => {
 		assert.deepEqual(result.unresolvedLibraries, ['Unknown Lib']);
 		assert.deepEqual(result.missingJars, [path.join(modulesDir, 'does-not-exist.jar')]);
 		assert.equal(result.skippedOptionalManifestEntries, 1);
+	});
+
+	it('filters expanded umbrella JARs using .exports package specifications', () => {
+		const oracleHome = createTempDir('jdev-exports-');
+		const jdevHome = path.join(oracleHome, 'jdeveloper');
+		const wlsLibDir = path.join(oracleHome, 'wlserver', 'plugins', 'jdeveloper', 'libraries');
+		const modulesDir = path.join(oracleHome, 'oracle_common', 'modules');
+
+		fs.mkdirSync(path.join(jdevHome, 'jdev', 'extensions'), { recursive: true });
+		fs.mkdirSync(wlsLibDir, { recursive: true });
+		fs.mkdirSync(modulesDir, { recursive: true });
+
+		const apiJar = path.join(modulesDir, 'ws-api.jar');
+		const internalNoiseJar = path.join(modulesDir, 'server-internal.jar');
+		const umbrellaJar = path.join(modulesDir, 'umbrella-ws.jar');
+
+		fs.writeFileSync(
+			apiJar,
+			buildMinimalZip([{ name: 'com/example/ws/ClientApi.class', content: 'cls' }])
+		);
+		fs.writeFileSync(
+			internalNoiseJar,
+			buildMinimalZip([{ name: 'com/internal/server/Noise.class', content: 'cls' }])
+		);
+		fs.writeFileSync(
+			umbrellaJar,
+			buildMinimalZip([
+				{
+					name: 'META-INF/MANIFEST.MF',
+					content: 'Manifest-Version: 1.0\r\nClass-Path: ws-api.jar server-internal.jar\r\n\r\n',
+					deflate: true,
+				},
+			])
+		);
+
+		assert.equal(jarContainsAnyPackage(apiJar, new Set(['com/example/ws/'])), true);
+		assert.equal(jarContainsAnyPackage(internalNoiseJar, new Set(['com/example/ws/'])), false);
+
+		fs.writeFileSync(
+			path.join(wlsLibDir, 'Sample_WS.exports'),
+			'<?xml version="1.0" encoding="UTF-8"?>\n<lib-exports><package name="com.example.ws"/></lib-exports>\n'
+		);
+		fs.writeFileSync(
+			path.join(wlsLibDir, 'Sample_WS.library'),
+			`<?xml version="1.0" encoding="UTF-8"?>
+<library name="Sample WS" deployed="false" xmlns="http://xmlns.oracle.com/jdeveloper/1013/manifest-libraries">
+  <export-specification>Sample_WS.exports</export-specification>
+  <classpath manifest="true" export="library">../../../../oracle_common/modules/umbrella-ws.jar</classpath>
+</library>`
+		);
+
+		const resolver = new OracleLibraryResolver(resolveOracleHomes(jdevHome));
+		const result = resolver.resolveLibrary('Sample WS');
+
+		assert.deepEqual(result.jars, [apiJar]);
 	});
 });

@@ -160,7 +160,10 @@ export class JavaProjectAdapterService {
 					this.logPlanSummary(plan);
 					syncedCount++;
 					totalJars += plan.resolvedJarCount;
-					totalWarnings += plan.unresolvedLibraries.length + plan.missingJars.length;
+					totalWarnings +=
+						plan.unresolvedLibraries.length +
+						plan.missingJars.length +
+						plan.invalidPackageDirs.length;
 					syncedProjects.push(project);
 				}
 
@@ -174,7 +177,7 @@ export class JavaProjectAdapterService {
 					}
 
 					await this.ensureJava8RuntimeSetting(resolvedJavaHome);
-					await this.triggerRedhatJavaRefresh();
+					await this.triggerRedhatJavaRefresh(syncedProjects);
 				}
 			}
 		);
@@ -188,16 +191,18 @@ export class JavaProjectAdapterService {
 				? `Synced ${syncedCount} project(s) for "${workspace.name}" (${totalJars} classpath JARs, ${totalWarnings} warning(s)).`
 				: `Synced ${syncedCount} project(s) for "${workspace.name}" (${totalJars} classpath JARs).`;
 
-		const availableCommands = await vscode.commands.getCommands(true);
-		const buttons = availableCommands.includes('java.clean.workspace')
-			? ['Show Output', 'Clean Java Workspace']
-			: ['Show Output'];
-
-		const clicked = await vscode.window.showInformationMessage(summaryMsg, ...buttons);
+		const clicked = await vscode.window.showInformationMessage(
+			summaryMsg,
+			'Show Output',
+			'Reload Java Projects',
+			'Reload Window'
+		);
 		if (clicked === 'Show Output') {
 			this.outputChannel.show(true);
-		} else if (clicked === 'Clean Java Workspace') {
-			await vscode.commands.executeCommand('java.clean.workspace');
+		} else if (clicked === 'Reload Java Projects') {
+			await this.triggerRedhatJavaRefresh(syncedProjects);
+		} else if (clicked === 'Reload Window') {
+			await vscode.commands.executeCommand('workbench.action.reloadWindow');
 		}
 	}
 
@@ -257,6 +262,16 @@ export class JavaProjectAdapterService {
 		for (const missingJar of plan.missingJars) {
 			logLine(this.outputChannel, `    [WARN] Missing JAR: ${missingJar}`);
 		}
+		for (const invalidDir of plan.invalidPackageDirs) {
+			const suggestedPath = invalidDir
+				.split('/')
+				.map((segment) => (segment.includes('.') ? segment.replace(/\./g, '/') : segment))
+				.join('/');
+			logLine(
+				this.outputChannel,
+				`    [WARN] Source directory "${invalidDir}" contains "." in its folder name, which Eclipse JDT (redhat.java) rejects as a Java package directory (code 1006). Move its .java files to "${suggestedPath}" to enable full Java diagnostics in VS Code.`
+			);
+		}
 	}
 
 	private async ensureJava8RuntimeSetting(resolvedJavaHome: string): Promise<void> {
@@ -304,21 +319,80 @@ export class JavaProjectAdapterService {
 		}
 	}
 
-	private async triggerRedhatJavaRefresh(): Promise<void> {
+	private async triggerRedhatJavaRefresh(
+		syncedProjects: readonly JDeveloperProject[]
+	): Promise<void> {
+		let availableCommands: string[] = [];
 		try {
-			const commands = await vscode.commands.getCommands(true);
-			if (commands.includes('java.project.import')) {
-				await vscode.commands.executeCommand('java.project.import');
-				logLine(this.outputChannel, 'Triggered Red Hat Java command: java.project.import');
-			} else {
-				logLine(
-					this.outputChannel,
-					'Red Hat Java command "java.project.import" is not currently available; reload or "Java: Clean Java Language Server Workspace" if needed.'
-				);
-			}
+			availableCommands = await vscode.commands.getCommands(true);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			logLine(this.outputChannel, `[WARN] java.project.import failed: ${message}`);
+			logLine(this.outputChannel, `[WARN] Could not query commands: ${message}`);
+			return;
+		}
+
+		if (availableCommands.includes('java.project.import')) {
+			try {
+				await vscode.commands.executeCommand('java.project.import');
+				logLine(this.outputChannel, 'Triggered Red Hat Java command: java.project.import');
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				logLine(this.outputChannel, `[WARN] java.project.import failed: ${message}`);
+			}
+		} else if (availableCommands.includes('java.execute.workspaceCommand')) {
+			try {
+				await vscode.commands.executeCommand(
+					'java.execute.workspaceCommand',
+					'java.project.import'
+				);
+				logLine(
+					this.outputChannel,
+					'Triggered Red Hat Java workspace command: java.project.import'
+				);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				logLine(
+					this.outputChannel,
+					`[WARN] java.execute.workspaceCommand(java.project.import) failed: ${message}`
+				);
+			}
+		} else {
+			logLine(
+				this.outputChannel,
+				'Red Hat Java import command is not currently available; use "Reload Window" if needed.'
+			);
+		}
+
+		if (
+			syncedProjects.length > 0 &&
+			availableCommands.includes('java.projectConfiguration.update')
+		) {
+			try {
+				const configUris = syncedProjects.map((project) =>
+					vscode.Uri.file(path.join(project.rootDir, '.classpath'))
+				);
+				await vscode.commands.executeCommand('java.projectConfiguration.update', configUris);
+				logLine(
+					this.outputChannel,
+					`Triggered Red Hat Java command: java.projectConfiguration.update (${configUris.length} project(s))`
+				);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				logLine(this.outputChannel, `[WARN] java.projectConfiguration.update failed: ${message}`);
+			}
+		}
+
+		if (availableCommands.includes('java.workspace.compile')) {
+			try {
+				await vscode.commands.executeCommand('java.workspace.compile', true);
+				logLine(
+					this.outputChannel,
+					'Triggered Red Hat Java command: java.workspace.compile (full build)'
+				);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				logLine(this.outputChannel, `[WARN] java.workspace.compile failed: ${message}`);
+			}
 		}
 	}
 }

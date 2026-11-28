@@ -93,6 +93,75 @@
         "title": "Sync Java Project",
         "category": "JDeveloper",
         "icon": "$(sync)"
+      },
+      {
+        "command": "jdeveloper.makeApplication",
+        "title": "Make Application",
+        "category": "JDeveloper",
+        "icon": "$(play)"
+      },
+      {
+        "command": "jdeveloper.rebuildApplication",
+        "title": "Rebuild Application",
+        "category": "JDeveloper",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "jdeveloper.cleanApplication",
+        "title": "Clean Application",
+        "category": "JDeveloper",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "jdeveloper.makeProject",
+        "title": "Make Project",
+        "category": "JDeveloper",
+        "icon": "$(play)"
+      },
+      {
+        "command": "jdeveloper.rebuildProject",
+        "title": "Rebuild Project",
+        "category": "JDeveloper",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "jdeveloper.cleanProject",
+        "title": "Clean Project",
+        "category": "JDeveloper",
+        "icon": "$(trash)"
+      },
+      {
+        "command": "jdeveloper.cancelBuild",
+        "title": "Cancel Active Build",
+        "category": "JDeveloper",
+        "icon": "$(stop-circle)"
+      }
+    ],
+    "taskDefinitions": [
+      {
+        "type": "jdeveloper",
+        "required": [
+          "action",
+          "workspacePath"
+        ],
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "make",
+              "rebuild"
+            ],
+            "description": "JDeveloper ojmake action to execute."
+          },
+          "workspacePath": {
+            "type": "string",
+            "description": "Path to the .jws workspace file."
+          },
+          "projectPath": {
+            "type": "string",
+            "description": "Optional path to a .jpr project file within the workspace."
+          }
+        }
       }
     ],
     "menus": {
@@ -105,6 +174,11 @@
         {
           "command": "jdeveloper.importApplication",
           "when": "view == jdeveloper.applications",
+          "group": "navigation"
+        },
+        {
+          "command": "jdeveloper.cancelBuild",
+          "when": "view == jdeveloper.buildTasks",
           "group": "navigation"
         },
         {
@@ -126,7 +200,38 @@
         },
         {
           "command": "jdeveloper.syncJavaProject",
-          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application"
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application",
+          "group": "1_adapter"
+        },
+        {
+          "command": "jdeveloper.makeApplication",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application",
+          "group": "2_build"
+        },
+        {
+          "command": "jdeveloper.rebuildApplication",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application",
+          "group": "2_build"
+        },
+        {
+          "command": "jdeveloper.cleanApplication",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application",
+          "group": "2_build"
+        },
+        {
+          "command": "jdeveloper.makeProject",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.project",
+          "group": "2_build"
+        },
+        {
+          "command": "jdeveloper.rebuildProject",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.project",
+          "group": "2_build"
+        },
+        {
+          "command": "jdeveloper.cleanProject",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.project",
+          "group": "2_build"
         }
       ]
     },
