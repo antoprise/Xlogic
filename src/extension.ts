@@ -1,8 +1,9 @@
 import * as vscode from 'vscode';
 import { JDeveloperTreeDataProvider } from './jdeveloperTreeDataProvider';
+import { ApplicationsTreeDataProvider } from './providers/applicationsTreeDataProvider';
+import { ApplicationDiscoveryService } from './services/applicationDiscoveryService';
 
-const VIEW_IDS = [
-	'jdeveloper.applications',
+const PLACEHOLDER_VIEW_IDS = [
 	'jdeveloper.buildTasks',
 	'jdeveloper.deploymentProfiles',
 	'jdeveloper.servers',
@@ -31,14 +32,22 @@ export function activate(context: vscode.ExtensionContext): void {
 	const outputChannel = vscode.window.createOutputChannel('JDeveloper Tools');
 	context.subscriptions.push(outputChannel);
 
-	log(outputChannel, 'Activating JDeveloper Tools (Phase 0 foundation).');
+	log(outputChannel, 'Activating JDeveloper Tools (Phase 1: Application Discovery).');
 	logCompanionExtensions(outputChannel);
 
-	const providers: JDeveloperTreeDataProvider[] = [];
-	for (const viewId of VIEW_IDS) {
+	const discoveryService = new ApplicationDiscoveryService(outputChannel);
+	const applicationsProvider = new ApplicationsTreeDataProvider(discoveryService);
+	const applicationsRegistration = vscode.window.registerTreeDataProvider(
+		'jdeveloper.applications',
+		applicationsProvider
+	);
+	context.subscriptions.push(discoveryService, applicationsProvider, applicationsRegistration);
+
+	const placeholderProviders: JDeveloperTreeDataProvider[] = [];
+	for (const viewId of PLACEHOLDER_VIEW_IDS) {
 		const provider = new JDeveloperTreeDataProvider(viewId);
 		const registration = vscode.window.registerTreeDataProvider(viewId, provider);
-		providers.push(provider);
+		placeholderProviders.push(provider);
 		context.subscriptions.push(provider, registration);
 	}
 
@@ -47,25 +56,52 @@ export function activate(context: vscode.ExtensionContext): void {
 		await vscode.commands.executeCommand('workbench.action.openSettings', 'jdeveloper');
 	});
 
-	const refreshDisposable = vscode.commands.registerCommand('jdeveloper.refresh', () => {
-		for (const provider of providers) {
+	const refreshDisposable = vscode.commands.registerCommand('jdeveloper.refresh', async () => {
+		log(outputChannel, 'Command executed: jdeveloper.refresh');
+		await discoveryService.discoverAndRefresh();
+		for (const provider of placeholderProviders) {
 			provider.refresh();
 		}
-		log(outputChannel, `Command executed: jdeveloper.refresh (${providers.length} views refreshed).`);
 	});
 
-	const importApplicationDisposable = vscode.commands.registerCommand('jdeveloper.importApplication', () => {
-		log(outputChannel, 'Command executed: jdeveloper.importApplication (Phase 1 placeholder).');
-		vscode.window.showInformationMessage(
-			'JDeveloper Tools: Import Application (.jws/.jpr) will be available in Phase 1.'
-		);
-	});
+	const importApplicationDisposable = vscode.commands.registerCommand(
+		'jdeveloper.importApplication',
+		async () => {
+			log(outputChannel, 'Command executed: jdeveloper.importApplication');
+			const selection = await vscode.window.showOpenDialog({
+				canSelectFiles: true,
+				canSelectFolders: false,
+				canSelectMany: false,
+				openLabel: 'Import JDeveloper Application (.jws)',
+				filters: {
+					'JDeveloper Workspace': ['jws'],
+				},
+			});
+
+			if (!selection || selection.length === 0) {
+				log(outputChannel, 'Import Application cancelled by user.');
+				return;
+			}
+
+			const workspace = await discoveryService.importApplication(selection[0].fsPath);
+			if (workspace) {
+				vscode.window.showInformationMessage(
+					`Imported "${workspace.name}" (${workspace.projects.length} project(s)).`
+				);
+			}
+		}
+	);
 
 	context.subscriptions.push(
 		openSettingsDisposable,
 		refreshDisposable,
 		importApplicationDisposable
 	);
+
+	void discoveryService.discoverAndRefresh().catch((error: unknown) => {
+		const message = error instanceof Error ? error.message : String(error);
+		log(outputChannel, `[ERROR] Initial discovery failed: ${message}`);
+	});
 
 	log(outputChannel, 'JDeveloper Tools activation complete.');
 }

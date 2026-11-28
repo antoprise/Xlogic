@@ -1,0 +1,124 @@
+<?xml version = '1.0' encoding = 'UTF-8'?>
+<jpr:project xmlns:jpr="http://xmlns.oracle.com/ide/project">
+   <hash n="oracle.ide.model.DependencyConfiguration">
+      <list n="dependencyList">
+         <hash>
+            <hash n="dependable">
+               <url n="sourceOwnerURL" path="../SampleApp.jws"/>
+               <url n="sourceURL" path="../CoreModule/CoreModule.jpr"/>
+            </hash>
+            <value n="recognizerId" v="oracle.jdeveloper.library"/>
+         </hash>
+      </list>
+   </hash>
+   <hash n="oracle.ide.model.TechnologyScopeConfiguration">
+      <list n="technologyScope">
+         <string v="HTML"/>
+         <string v="JSP"/>
+         <string v="Java"/>
+         <string v="XML"/>
+      </list>
+   </hash>
+   <hash n="oracle.jdeveloper.compiler.OjcConfiguration">
+      <value n="internalEncoding" v="UTF-8"/>
+   </hash>
+   <hash n="oracle.jdeveloper.deploy.dt.DeploymentProfiles">
+      <hash n="profileDefinitions">
+         <hash n="WebWar">
+            <value n="enterpriseAppName" v="WebWar"/>
+            <url n="jarURL" path="deploy/WebWar.war"/>
+            <value n="profileClass" v="oracle.jdeveloper.deploy.war.WarProfile"/>
+            <value n="profileName" v="WebWar"/>
+         </hash>
+         <hash n="WebWar_QA">
+            <value n="contextRoot" v="SampleApp_QA"/>
+            <value n="enterpriseAppName" v="WebWar_QA"/>
+            <url n="jarURL" path="deploy/WebWar_QA.war"/>
+            <value n="profileClass" v="oracle.jdeveloper.deploy.war.WarProfile"/>
+            <value n="profileName" v="WebWar_QA"/>
+         </hash>
+      </hash>
+      <list n="profileList">
+         <string v="WebWar_QA"/>
+         <string v="WebWar"/>
+      </list>
+   </hash>
+   <hash n="oracle.jdeveloper.model.J2eeSettings">
+      <value n="j2eeWebAppName" v="Sample-Web-webapp"/>
+      <value n="j2eeWebContextRoot" v="SampleApp"/>
+      <hash n="webContentSet">
+         <list n="pattern-filters">
+            <string v="-Thumbs.db"/>
+            <string v="+**"/>
+         </list>
+         <list n="url-path">
+            <url path="public_html/"/>
+         </list>
+      </hash>
+   </hash>
+   <hash n="oracle.jdeveloper.model.PathsConfiguration">
+      <hash n="javaContentSet">
+         <list n="pattern-filters">
+            <string v="+**"/>
+         </list>
+         <list n="url-path">
+            <url path="src/"/>
+         </list>
+      </hash>
+   </hash>
+   <hash n="oracle.jdevimpl.config.JProjectLibraries">
+      <list n="exportedReferences">
+         <hash>
+            <value n="id" v="Additional Classpath"/>
+            <value n="isJDK" v="false"/>
+         </hash>
+      </list>
+      <hash n="internalDefinitions">
+         <list n="jdkDefinitions"/>
+         <list n="libraryDefinitions">
+            <hash>
+               <list n="classPath">
+                  <url path="../CoreModule/src/com/example/util/"/>
+               </list>
+               <value n="deployedByDefault" v="true"/>
+               <value n="description" v="Additional Classpath"/>
+               <value n="id" v="Additional Classpath"/>
+            </hash>
+            <hash>
+               <list n="classPath">
+                  <url path="../../ext-libs/existing-chart.jar" jar-entry=""/>
+               </list>
+               <value n="deployedByDefault" v="true"/>
+               <value n="description" v="ChartLib"/>
+               <value n="id" v="ChartLib"/>
+            </hash>
+         </list>
+      </hash>
+      <hash n="jdkReference">
+         <url n="id" protocol="file" path="/LegacyIde/jdev/system/1.4.2_04.jdk"/>
+         <value n="isJDK" v="true"/>
+         <value n="jdkVersion" v="1.4.2_04"/>
+      </hash>
+      <list n="libraryReferences">
+         <hash>
+            <value n="id" v="Additional Classpath"/>
+            <value n="isJDK" v="false"/>
+         </hash>
+         <hash>
+            <value n="id" v="JSP Runtime"/>
+            <value n="isJDK" v="false"/>
+         </hash>
+         <hash>
+            <value n="id" v="Servlet Runtime"/>
+            <value n="isJDK" v="false"/>
+         </hash>
+         <hash>
+            <value n="id" v="ChartLib"/>
+            <value n="isJDK" v="false"/>
+         </hash>
+      </list>
+   </hash>
+   <hash n="oracle.jdevimpl.config.JProjectPaths">
+      <url n="outputDirectory" path="classes/"/>
+   </hash>
+</jpr:project>
