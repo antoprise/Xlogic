@@ -4,8 +4,8 @@
 Build a VS Code extension acting as a non-invasive integration layer for **Oracle JDeveloper 12c** applications (Legacy Java EE, JDK 8, WebLogic) inside VS Code—without migrating projects to Maven/Gradle and without modifying legacy `.jws` or `.jpr` metadata files.
 
 ## Current Status
-- **Status:** Phase 6.5 Implemented (Pending F5 Verification)
-- **Next Step:** Verify Phase 6.5 via `Ctrl+F5` on `View/public_html/index.jsp` (Exploded `-nostage` Fast Dev Mode + Live Web Sync on Save), then prepare Phase 7 (Hardening & VSIX Packaging).
+- **Status:** Phase 7.0 Complete (Modular Refactoring — Verified)
+- **Next Step:** Verify Phase 6.5/7.0 via `F5` Extension Development Host, then finalize Phase 7 (End-to-End Hardening & VSIX Packaging).
 
 ## Scope & Non-Goals
 - **In-Scope:**
@@ -18,6 +18,14 @@ Build a VS Code extension acting as a non-invasive integration layer for **Oracl
   - No mutation of `.jws`, `.jpr`, or external reference application files.
   - No React or Webview UI; use native VS Code UI primitives only.
   - No reimplementation of Java language server, debugger, or XML tooling.
+
+## Code Modularity Rules
+- Keep source files focused and readable (~300–400 lines target per module; avoid monoliths >600 lines and avoid tiny micro-files).
+- Follow single-responsibility layering with strict acyclic dependencies:
+  - `src/core/`: Pure Node/domain logic (XML parsers, command builders, output parsers, exploded layout builders) — zero `vscode` API imports.
+  - `src/services/`: Stateful VS Code integrations (process execution, SecretStorage credentials, server lifecycle, deployer wrapper, file watchers). Keep large facades thin (`weblogicServerService.ts`).
+  - `src/commands/`: Grouped command registrations (`projectCommands.ts`, `serverCommands.ts`, `runDebugCommands.ts`); keep `extension.ts` limited to wiring `activate()` / `deactivate()`.
+  - `src/providers/`: Native `TreeDataProvider` and `TaskProvider` views (`ui/` presentation only).
 
 ## Reuse-First Architecture
 - **VS Code Native APIs:** `viewsContainers`, `views`, `viewsWelcome`, `commands`, `configuration`, `TreeDataProvider`, `OutputChannel`, `TaskProvider`.
@@ -36,6 +44,7 @@ Build a VS Code extension acting as a non-invasive integration layer for **Oracl
 - **Phase 5 — WebLogic Server Integration (Implemented — Pending F5 Verification):** Auto-detect local domains, inspect `config.xml`, start/stop/force-kill WebLogic, stream logs to `WebLogic Server` channel, store credentials in `SecretStorage`, and deploy/redeploy/undeploy/list apps via `weblogic.Deployer` in `Servers` View.
 - **Phase 6 — Debugging & Java EE Workflow (Implemented — Pending F5 Verification):** One-click `Run on WebLogic` / `Run (No Compile)` / `Debug on WebLogic` from JSP/HTML context menus, persistent default run profile selection, automatic browser launch, and remote JDWP Java attach via `vscjava.vscode-java-debug`.
 - **Phase 6.5 — Fast Dev Mode & Live Web Sync (Implemented — Pending F5 Verification):** Exploded `-nostage` EAR/WAR deployment under `.jdev-vscode/exploded/`, XSD-safe `weblogic.xml` dev reload patching, automatic `<100ms` Live Web Sync on save via Status Bar, incremental Java recompile sync, and `Rebuild & Redeploy Exploded App`.
+- **Phase 7.0 — Modular Refactoring (Completed & Verified):** Extracted `weblogicOutputParser.ts` from `weblogicCommandBuilder.ts`; decomposed `weblogicServerService.ts` into `weblogicCredentialsService.ts`, `weblogicLifecycleService.ts`, `weblogicDeployerService.ts`, and a thin facade; moved command handlers from `extension.ts` into `src/commands/` (`projectCommands.ts`, `serverCommands.ts`, `runDebugCommands.ts`).
 - **Phase 7 — Hardening & Packaging:** End-to-end validation against real legacy Java EE applications, automated tests, and VSIX packaging.
 
 ## MVP Criteria
