@@ -43,6 +43,7 @@ import {
 	workspaceHasJavaCompileErrors,
 } from './liveClassSyncService';
 import { LiveWebSyncService } from './liveWebSyncService';
+import { PreFlightGuardService } from './preFlightGuardService';
 import { WebLogicServerService } from './weblogicServerService';
 
 export interface RunOnWebLogicOptions {
@@ -82,7 +83,8 @@ export class RunDebugService {
 		private readonly deploymentService: DeploymentService,
 		private readonly weblogicService: WebLogicServerService,
 		private readonly liveWebSyncService: LiveWebSyncService,
-		private readonly liveClassSyncService: LiveClassSyncService
+		private readonly liveClassSyncService: LiveClassSyncService,
+		private readonly preFlightGuard?: PreFlightGuardService
 	) {}
 
 	async runOnWebLogic(
@@ -158,6 +160,10 @@ export class RunDebugService {
 		const fastDevMode = vscode.workspace
 			.getConfiguration('jdeveloper')
 			.get<boolean>('fastDevMode', true);
+		const preFlightApp = candidate.profile.enterpriseAppName || candidate.profile.name;
+		if (fastDevMode && this.preFlightGuard && !(await this.preFlightGuard.checkBeforeDeploy(domain, preFlightApp, candidate.workspace))) {
+			return false;
+		}
 
 		const deployed = fastDevMode
 			? await this.deployFastDevMode(domain, candidate, {

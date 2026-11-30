@@ -80,6 +80,30 @@ export class WebLogicServerService implements vscode.Disposable {
 		];
 	}
 
+	private preFlightChecker?: (
+		domain: WebLogicDomainProfile,
+		targetAppName: string,
+		workspace?: JDeveloperWorkspace
+	) => Promise<boolean>;
+
+	get onDidLogLine(): vscode.Event<string> {
+		return this.lifecycleService.onDidLogLine;
+	}
+
+	get onDidStartServerLog(): vscode.Event<void> {
+		return this.lifecycleService.onDidStartServerLog;
+	}
+
+	setPreFlightChecker(
+		checker: (
+			domain: WebLogicDomainProfile,
+			targetAppName: string,
+			workspace?: JDeveloperWorkspace
+		) => Promise<boolean>
+	): void {
+		this.preFlightChecker = checker;
+	}
+
 	getDomains(): readonly WebLogicDomainProfile[] {
 		return this.lifecycleService.getDomains();
 	}
@@ -273,6 +297,14 @@ export class WebLogicServerService implements vscode.Disposable {
 			profile = picked.profile;
 		}
 
+		const appName = profile.enterpriseAppName || profile.name;
+		if (this.preFlightChecker) {
+			const proceed = await this.preFlightChecker(targetDomain, appName, workspace);
+			if (!proceed) {
+				return false;
+			}
+		}
+
 		const adminUrl = this.lifecycleService.getEffectiveAdminUrl(targetDomain);
 		logLine(
 			this.jdevOutputChannel,
@@ -307,11 +339,10 @@ export class WebLogicServerService implements vscode.Disposable {
 			`[WebLogic] Packaging finished. Proceeding to deploy ${archivePath} to ${targetDomain.adminServerName} (${adminUrl})...`
 		);
 
-		const appName = profile.enterpriseAppName || profile.name;
 		return this.deployerService.deployArchiveToWebLogic({
 			domain: targetDomain,
 			archivePath,
-			appName,
+			appName: profile.enterpriseAppName || profile.name,
 			suppressSuccessNotification: selection?.suppressSuccessNotification,
 		});
 	}

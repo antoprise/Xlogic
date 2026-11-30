@@ -25,13 +25,29 @@ function normalizePathKey(targetPath: string): string {
 	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+export interface LiveWebSyncStatusSnapshot {
+	active: boolean;
+	appName?: string;
+	enabled: boolean;
+	text: string;
+	tooltip: string;
+	transient: boolean;
+}
+
 export class LiveWebSyncService implements vscode.Disposable {
+	private readonly _onDidChangeStatus = new vscode.EventEmitter<void>();
+	readonly onDidChangeStatus = this._onDidChangeStatus.event;
+
 	private readonly statusBarItem: vscode.StatusBarItem;
 	private readonly saveListener: vscode.Disposable;
 	private watchers: vscode.FileSystemWatcher[] = [];
 	private activeSession: ActiveExplodedSession | undefined;
 	private statusResetTimer: NodeJS.Timeout | undefined;
 	private descriptorWarned = false;
+	private externalStatusBarManaged = false;
+	private lastStatusText = '';
+	private lastStatusTooltip = '';
+	private transientStatus = false;
 
 	constructor(private readonly outputChannel: vscode.OutputChannel) {
 		this.statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -250,25 +266,59 @@ export class LiveWebSyncService implements vscode.Disposable {
 		}
 	}
 
-	private renderIdleStatus(): void {
-		if (!this.activeSession) {
+	setExternalStatusBarManaged(managed: boolean): void {
+		this.externalStatusBarManaged = managed;
+		if (managed) {
 			this.statusBarItem.hide();
+		} else {
+			this.renderIdleStatus();
+		}
+	}
+
+	getStatusSnapshot(): LiveWebSyncStatusSnapshot {
+		return {
+			active: Boolean(this.activeSession),
+			appName: this.activeSession?.metadata.appName,
+			enabled: this.isEnabled(),
+			text: this.lastStatusText,
+			tooltip: this.lastStatusTooltip,
+			transient: this.transientStatus
+		};
+	}
+
+	private renderIdleStatus(): void {
+		this.transientStatus = false;
+		if (!this.activeSession) {
+			this.lastStatusText = '';
+			this.lastStatusTooltip = '';
+			this.statusBarItem.hide();
+			this._onDidChangeStatus.fire();
 			return;
 		}
 		if (this.isEnabled()) {
-			this.statusBarItem.text = `$(zap) Live Sync: ${this.activeSession.metadata.appName}`;
-			this.statusBarItem.tooltip = `Watching public_html/ for "${this.activeSession.metadata.appName}". Click to pause.`;
+			this.lastStatusText = `$(zap) Live Sync: ${this.activeSession.metadata.appName}`;
+			this.lastStatusTooltip = `Watching public_html/ for "${this.activeSession.metadata.appName}". Click to pause.`;
 		} else {
-			this.statusBarItem.text = `$(debug-pause) Live Sync Paused: ${this.activeSession.metadata.appName}`;
-			this.statusBarItem.tooltip = 'Live Web Sync on Save is paused. Click to resume.';
+			this.lastStatusText = `$(debug-pause) Live Sync Paused: ${this.activeSession.metadata.appName}`;
+			this.lastStatusTooltip = 'Live Web Sync on Save is paused. Click to resume.';
 		}
-		this.statusBarItem.show();
+		this.statusBarItem.text = this.lastStatusText;
+		this.statusBarItem.tooltip = this.lastStatusTooltip;
+		if (!this.externalStatusBarManaged) {
+			this.statusBarItem.show();
+		}
+		this._onDidChangeStatus.fire();
 	}
 
 	private showTransientStatus(text: string): void {
 		this.clearStatusTimer();
+		this.transientStatus = true;
+		this.lastStatusText = text;
 		this.statusBarItem.text = text;
-		this.statusBarItem.show();
+		if (!this.externalStatusBarManaged) {
+			this.statusBarItem.show();
+		}
+		this._onDidChangeStatus.fire();
 		this.statusResetTimer = setTimeout(() => {
 			this.renderIdleStatus();
 		}, 4000);
@@ -295,5 +345,6 @@ export class LiveWebSyncService implements vscode.Disposable {
 		this.stopSession();
 		this.saveListener.dispose();
 		this.statusBarItem.dispose();
+		this._onDidChangeStatus.dispose();
 	}
 }

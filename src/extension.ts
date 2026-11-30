@@ -13,12 +13,16 @@ import { ServersTreeDataProvider } from './providers/serversTreeDataProvider';
 import { ApplicationDiscoveryService } from './services/applicationDiscoveryService';
 import { BuildService } from './services/buildService';
 import { DeploymentService } from './services/deploymentService';
+import { EnvironmentDoctorService } from './services/environmentDoctorService';
 import { JavaProjectAdapterService } from './services/javaProjectAdapterService';
 import { LiveClassSyncService } from './services/liveClassSyncService';
 import { LiveWebSyncService } from './services/liveWebSyncService';
 import { OracleCliLock } from './services/oracleCliSupport';
+import { PreFlightGuardService } from './services/preFlightGuardService';
 import { RunDebugService } from './services/runDebugService';
 import { WebLogicServerService } from './services/weblogicServerService';
+import { StatusBarHub } from './ui/statusBarHub';
+import { WebLogicLogTerminal } from './ui/weblogicLogTerminal';
 
 const COMPANION_EXTENSION_IDS = [
 	'redhat.java',
@@ -61,6 +65,25 @@ export function activate(context: vscode.ExtensionContext): void {
 	);
 	const liveWebSyncService = new LiveWebSyncService(outputChannel);
 	const liveClassSyncService = new LiveClassSyncService(outputChannel);
+	const logTerminal = new WebLogicLogTerminal(discoveryService);
+	const preFlightGuardService = new PreFlightGuardService(
+		outputChannel,
+		discoveryService,
+		weblogicService
+	);
+	weblogicService.setPreFlightChecker((domain, targetAppName, workspace) =>
+		preFlightGuardService.checkBeforeDeploy(domain, targetAppName, workspace)
+	);
+	const environmentDoctor = new EnvironmentDoctorService(
+		outputChannel,
+		discoveryService,
+		weblogicService
+	);
+	const statusBarHub = new StatusBarHub(
+		weblogicService,
+		liveWebSyncService,
+		liveClassSyncService
+	);
 	const runDebugService = new RunDebugService(
 		outputChannel,
 		context.workspaceState,
@@ -69,7 +92,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		deploymentService,
 		weblogicService,
 		liveWebSyncService,
-		liveClassSyncService
+		liveClassSyncService,
+		preFlightGuardService
 	);
 
 	const applicationsProvider = new ApplicationsTreeDataProvider(discoveryService);
@@ -100,6 +124,10 @@ export function activate(context: vscode.ExtensionContext): void {
 		weblogicService,
 		liveWebSyncService,
 		liveClassSyncService,
+		logTerminal,
+		statusBarHub,
+		weblogicService.onDidLogLine((line) => logTerminal.appendLine(line)),
+		weblogicService.onDidStartServerLog(() => logTerminal.show(true)),
 		applicationsProvider,
 		vscode.window.registerTreeDataProvider('jdeveloper.applications', applicationsProvider),
 		buildTasksProvider,
@@ -129,6 +157,9 @@ export function activate(context: vscode.ExtensionContext): void {
 		...registerServerCommands({
 			weblogicService,
 			serversProvider,
+			statusBarHub,
+			logTerminal,
+			environmentDoctor,
 		}),
 		...registerRunDebugCommands({
 			runDebugService,

@@ -6,7 +6,10 @@ import {
 	buildStartWebLogicCommand,
 	buildStopWebLogicCommand,
 } from '../core/weblogic/weblogicCommandBuilder';
-import { maskSensitiveLogLine } from '../core/weblogic/weblogicOutputParser';
+import {
+	isServerAlreadyStoppingError,
+	maskSensitiveLogLine,
+} from '../core/weblogic/weblogicOutputParser';
 import {
 	discoverLocalWebLogicDomains,
 	normalizeDomainId,
@@ -84,9 +87,16 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	readonly onDidChange = this._onDidChange.event;
 
+	private readonly _onDidLogLine = new vscode.EventEmitter<string>();
+	readonly onDidLogLine = this._onDidLogLine.event;
+
+	private readonly _onDidStartServerLog = new vscode.EventEmitter<void>();
+	readonly onDidStartServerLog = this._onDidStartServerLog.event;
+
 	private readonly serverOutputChannel = vscode.window.createOutputChannel('WebLogic Server');
 	private domains: WebLogicDomainProfile[] = [];
 	private readonly managedServers = new Map<string, ManagedServerEntry>();
+	private readonly stoppingDomains = new Map<string, Promise<boolean>>();
 	private readonly portOpenCache = new Map<string, boolean>();
 	private pollTimer: NodeJS.Timeout | undefined;
 	private isPolling = false;
@@ -487,10 +497,23 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 			fastServerStartup,
 		});
 
-		this.serverOutputChannel.show(true);
-		logLine(this.serverOutputChannel, `=== ${spec.label} ===`);
-		logLine(this.serverOutputChannel, `Domain: ${target.domainHome}`);
-		logLine(this.serverOutputChannel, `Admin URL: ${this.getEffectiveAdminUrl(target)}`);
+		const useColorizedTerminal = vscode.workspace
+			.getConfiguration('jdeveloper')
+			.get<boolean>('useColorizedLogTerminal', true);
+		if (useColorizedTerminal) {
+			this._onDidStartServerLog.fire();
+		} else {
+			this.serverOutputChannel.show(true);
+		}
+		const headerLine = `=== ${spec.label} ===`;
+		const domainLine = `Domain: ${target.domainHome}`;
+		const adminLine = `Admin URL: ${this.getEffectiveAdminUrl(target)}`;
+		logLine(this.serverOutputChannel, headerLine);
+		logLine(this.serverOutputChannel, domainLine);
+		logLine(this.serverOutputChannel, adminLine);
+		this._onDidLogLine.fire(headerLine);
+		this._onDidLogLine.fire(domainLine);
+		this._onDidLogLine.fire(adminLine);
 		if (disableDerby || fastServerStartup) {
 			logLine(
 				this.serverOutputChannel,
@@ -538,6 +561,7 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 				return;
 			}
 			this.serverOutputChannel.appendLine(masked);
+			this._onDidLogLine.fire(masked);
 
 			if (
 				entry.state !== 'running' &&
@@ -622,17 +646,101 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 			return false;
 		}
 
+		const inflight = this.stoppingDomains.get(target.id);
+		if (inflight) {
+			logLine(
+				this.serverOutputChannel,
+				`[WebLogic] Stop already in progress for "${target.adminServerName}"; awaiting active shutdown...`
+			);
+			return inflight;
+		}
+
+		const stopPromise = this.executeStopServer(target).finally(() => {
+			this.stoppingDomains.delete(target.id);
+		});
+		this.stoppingDomains.set(target.id, stopPromise);
+		return stopPromise;
+	}
+
+	private finalizeStopped(target: WebLogicDomainProfile): true {
+		this.refreshDomainConfigApps(target);
+		this.onDomainAppsInvalidated(target.id);
+		this.portOpenCache.set(`${target.connectHost}:${target.listenPort}`, false);
+		this._onDidChange.fire();
+		vscode.window.showInformationMessage(
+			`WebLogic Server "${target.adminServerName}" stopped cleanly.`
+		);
+		return true;
+	}
+
+	private async waitWithProgress(
+		target: WebLogicDomainProfile,
+		title: string,
+		timeoutMs: number
+	): Promise<{ closed: boolean; cancelled: boolean }> {
+		let cancelled = false;
+		const closed = await vscode.window.withProgress(
+			{
+				location: vscode.ProgressLocation.Notification,
+				title,
+				cancellable: true,
+			},
+			(_progress, token) => {
+				const sub = token.onCancellationRequested(() => {
+					cancelled = true;
+				});
+				return this.waitForPortClosed(target, timeoutMs, token).finally(() => sub.dispose());
+			}
+		);
+		return { closed, cancelled: cancelled && !closed };
+	}
+
+	private async escalateForceShutdown(
+		target: WebLogicDomainProfile,
+		restClient?: WebLogicRestClient
+	): Promise<boolean> {
+		if (restClient) {
+			logLine(
+				this.serverOutputChannel,
+				`[WARN] [WebLogic] Graceful shutdown timed out on port ${target.listenPort}; escalating via REST forceShutdown for "${target.adminServerName}"...`
+			);
+			const forceRes = await restClient.shutdownServer(target.adminServerName, true);
+			if (forceRes.ok) {
+				const forceWait = await this.waitWithProgress(
+					target,
+					`Force-stopping WebLogic Server "${target.adminServerName}"...`,
+					10_000
+				);
+				if (forceWait.closed) {
+					return true;
+				}
+				if (forceWait.cancelled) {
+					return false;
+				}
+			}
+		}
+
+		const managed = this.managedServers.get(target.id);
+		if (managed) {
+			logLine(
+				this.serverOutputChannel,
+				`[WARN] [WebLogic] Escalating shutdown to managed process tree kill (PID ${managed.child.pid ?? 'unknown'})...`
+			);
+			killProcessTree(managed.child);
+			this.managedServers.delete(target.id);
+			await this.waitForPortClosed(target, 3_000);
+			return true;
+		}
+		return false;
+	}
+
+	private async executeStopServer(target: WebLogicDomainProfile): Promise<boolean> {
 		await this.probeAllDomainPorts();
 		const status = this.getServerStatus(target);
 		if (status.state === 'stopped' || status.state === 'portInUse') {
 			vscode.window.showInformationMessage(
 				`WebLogic Server "${target.displayName}" is not running.`
 			);
-			return false;
-		}
-
-		if (!fs.existsSync(target.stopScriptPath)) {
-			vscode.window.showErrorMessage(`Stop script not found: ${target.stopScriptPath}`);
 			return false;
 		}
 
@@ -660,8 +768,9 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 		logLine(this.serverOutputChannel, `Admin URL: ${adminUrl}`);
 		logLine(this.serverOutputChannel, `Username: ${creds.username}`);
 
+		let restClient: WebLogicRestClient | undefined;
 		if (useRestApi) {
-			const restClient = new WebLogicRestClient({
+			restClient = new WebLogicRestClient({
 				adminUrl,
 				username: creds.username,
 				password: creds.password,
@@ -677,41 +786,55 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 					combinedOutput: restRes.message ?? 'Authentication failed',
 					outputChannel: this.serverOutputChannel,
 				});
+				await this.probeAllDomainPorts();
 				return false;
 			}
 			if (restRes.ok) {
 				logLine(
 					this.serverOutputChannel,
-					`[WebLogic] (REST) Shutdown accepted for "${target.adminServerName}"; waiting for port ${target.listenPort} to close...`
+					restRes.alreadyStopping
+						? `[WebLogic] (REST) Server "${target.adminServerName}" is already stopping (${restRes.message ?? 'in progress'}); waiting for port ${target.listenPort} to close...`
+						: `[WebLogic] (REST) Shutdown accepted for "${target.adminServerName}"; waiting for port ${target.listenPort} to close...`
 				);
-				const closed = await vscode.window.withProgress(
-					{
-						location: vscode.ProgressLocation.Notification,
-						title: `Stopping WebLogic Server "${target.adminServerName}"...`,
-						cancellable: true,
-					},
-					(_progress, token) => this.waitForPortClosed(target, 15_000, token)
+				const waitRes = await this.waitWithProgress(
+					target,
+					`Stopping WebLogic Server "${target.adminServerName}"...`,
+					20_000
 				);
-				if (closed) {
-					this.refreshDomainConfigApps(target);
-					this.onDomainAppsInvalidated(target.id);
-					this.portOpenCache.set(`${target.connectHost}:${target.listenPort}`, false);
-					this._onDidChange.fire();
-					vscode.window.showInformationMessage(
-						`WebLogic Server "${target.adminServerName}" stopped cleanly.`
-					);
-					return true;
+				if (waitRes.closed) {
+					return this.finalizeStopped(target);
+				}
+				if (waitRes.cancelled) {
+					logLine(this.serverOutputChannel, `[WARN] [WebLogic] Stop wait cancelled by user.`);
+					await this.probeAllDomainPorts();
+					return false;
+				}
+				if (await this.escalateForceShutdown(target, restClient)) {
+					return this.finalizeStopped(target);
 				}
 				logLine(
 					this.serverOutputChannel,
-					`[WARN] [WebLogic] Server port ${target.listenPort} remained open after REST shutdown; falling back to stopWebLogic script...`
+					`[WARN] [WebLogic] Server port ${target.listenPort} remained open after REST shutdown/forceShutdown; falling back to stopWebLogic script...`
 				);
 			} else if (restRes.fallbackToCli) {
 				logLine(
 					this.serverOutputChannel,
 					`[WebLogic] (REST) Shutdown unavailable (${restRes.message ?? 'fallback'}); using stopWebLogic script...`
 				);
+			} else {
+				logLine(
+					this.serverOutputChannel,
+					`[WARN] [WebLogic] (REST) Shutdown failed (${restRes.message ?? 'unknown'}); checking forceShutdown/CLI fallback...`
+				);
+				if (await this.escalateForceShutdown(target, restClient)) {
+					return this.finalizeStopped(target);
+				}
 			}
+		}
+
+		if (!fs.existsSync(target.stopScriptPath)) {
+			vscode.window.showErrorMessage(`Stop script not found: ${target.stopScriptPath}`);
+			return false;
 		}
 
 		const spec = buildStopWebLogicCommand({
@@ -749,6 +872,7 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 						if (masked.length > 0) {
 							combinedOutput += `${masked}\n`;
 							this.serverOutputChannel.appendLine(`[stop] ${masked}`);
+							this._onDidLogLine.fire(`[stop] ${masked}`);
 						}
 					};
 
@@ -797,13 +921,28 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 
 		await this.probeAllDomainPorts();
 		if (exitCode === 0) {
-			this.refreshDomainConfigApps(target);
-			this.onDomainAppsInvalidated(target.id);
-			this._onDidChange.fire();
-			vscode.window.showInformationMessage(
-				`WebLogic Server "${target.adminServerName}" stopped cleanly.`
+			return this.finalizeStopped(target);
+		}
+
+		if (isServerAlreadyStoppingError(combinedOutput)) {
+			logLine(
+				this.serverOutputChannel,
+				`[WebLogic] WLST reported "${target.adminServerName}" is already stopping; waiting for port ${target.listenPort} to close...`
 			);
-			return true;
+			const waitRes = await this.waitWithProgress(
+				target,
+				`Waiting for "${target.adminServerName}" shutdown...`,
+				15_000
+			);
+			if (waitRes.closed) {
+				return this.finalizeStopped(target);
+			}
+			if (!waitRes.cancelled && (await this.escalateForceShutdown(target, restClient))) {
+				return this.finalizeStopped(target);
+			}
+			if (waitRes.cancelled) {
+				return false;
+			}
 		}
 
 		const hasManaged = this.managedServers.has(target.id);
@@ -891,6 +1030,8 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 			this.pollTimer = undefined;
 		}
 		this._onDidChange.dispose();
+		this._onDidLogLine.dispose();
+		this._onDidStartServerLog.dispose();
 		this.serverOutputChannel.dispose();
 	}
 }

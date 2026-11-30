@@ -291,6 +291,24 @@
         "title": "Redeploy Synced Classes",
         "category": "JDeveloper",
         "icon": "$(sync)"
+      },
+      {
+        "command": "jdeveloper.openStatusBarHub",
+        "title": "Open Status Bar Command Hub",
+        "category": "JDeveloper",
+        "icon": "$(server)"
+      },
+      {
+        "command": "jdeveloper.openWebLogicLogTerminal",
+        "title": "Open WebLogic Log Terminal",
+        "category": "JDeveloper",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "jdeveloper.runEnvironmentDoctor",
+        "title": "Environment Doctor",
+        "category": "JDeveloper",
+        "icon": "$(pulse)"
       }
     ],
     "taskDefinitions": [
@@ -647,6 +665,16 @@
           "type": "boolean",
           "default": true,
           "description": "Append -XX:+TieredCompilation -XX:TieredStopAtLevel=1 -noverify (and default 1024m ParallelGC heap if unset) when starting WebLogic."
+        },
+        "jdeveloper.useColorizedLogTerminal": {
+          "type": "boolean",
+          "default": true,
+          "description": "Stream WebLogic Server output into a colorized terminal with clickable Java stack traces instead of focusing the plain Output channel."
+        },
+        "jdeveloper.enablePreFlightGuard": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check for sibling JNDI application conflicts and shared port mismatches before deploying to WebLogic."
         }
       }
     }

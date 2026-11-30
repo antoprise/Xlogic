@@ -65,12 +65,25 @@ export function workspaceHasJavaCompileErrors(workspace: JDeveloperWorkspace): b
 	return false;
 }
 
+export interface LiveClassSyncStatusSnapshot {
+	active: boolean;
+	enabled: boolean;
+	appName?: string;
+	pausedOnError: boolean;
+	pendingRedeploy: boolean;
+	text: string;
+	tooltip: string;
+}
+
 /**
  * Silently watches `redhat.java` compiled `.class` output under `.jdev-vscode/bin/`
  * for the active exploded session, syncing changed class families to WebLogic's exploded
  * folder after verifying zero Java compile errors. Never shows toast notifications on save.
  */
 export class LiveClassSyncService implements vscode.Disposable {
+	private readonly _onDidChangeStatus = new vscode.EventEmitter<void>();
+	readonly onDidChangeStatus = this._onDidChangeStatus.event;
+
 	private readonly statusBarItem: vscode.StatusBarItem;
 	private watchers: vscode.FileSystemWatcher[] = [];
 	private activeMetadata: ExplodedDeploymentMetadata | undefined;
@@ -81,6 +94,10 @@ export class LiveClassSyncService implements vscode.Disposable {
 	private pendingChanges = new Map<string, PendingChange>();
 	private pendingRedeploy = false;
 	private loggedCompileErrorPause = false;
+	private pausedOnError = false;
+	private externalStatusBarManaged = false;
+	private lastStatusText = '';
+	private lastStatusTooltip = '';
 
 	constructor(private readonly outputChannel: vscode.OutputChannel) {
 		this.statusBarItem = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 99);
@@ -97,11 +114,49 @@ export class LiveClassSyncService implements vscode.Disposable {
 		return this.pendingRedeploy;
 	}
 
+	setExternalStatusBarManaged(managed: boolean): void {
+		this.externalStatusBarManaged = managed;
+		if (managed) {
+			this.statusBarItem.hide();
+		} else if (this.lastStatusText) {
+			this.statusBarItem.text = this.lastStatusText;
+			this.statusBarItem.tooltip = this.lastStatusTooltip;
+			this.statusBarItem.show();
+		}
+	}
+
+	getStatusSnapshot(): LiveClassSyncStatusSnapshot {
+		return {
+			active: Boolean(this.activeMetadata),
+			enabled: this.isEnabled(),
+			appName: this.activeMetadata?.appName,
+			pausedOnError: this.pausedOnError,
+			pendingRedeploy: this.pendingRedeploy,
+			text: this.lastStatusText,
+			tooltip: this.lastStatusTooltip
+		};
+	}
+
 	clearPendingRedeploy(): void {
 		this.pendingRedeploy = false;
 		if (this.activeMetadata) {
+			this.applyStatus('', '', false);
+		}
+	}
+
+	private applyStatus(text: string, tooltip: string, visible: boolean): void {
+		this.lastStatusText = visible ? text : '';
+		this.lastStatusTooltip = visible ? tooltip : '';
+		if (visible) {
+			this.statusBarItem.text = text;
+			this.statusBarItem.tooltip = tooltip;
+			if (!this.externalStatusBarManaged) {
+				this.statusBarItem.show();
+			}
+		} else {
 			this.statusBarItem.hide();
 		}
+		this._onDidChangeStatus.fire();
 	}
 
 	activateSession(
@@ -162,7 +217,8 @@ export class LiveClassSyncService implements vscode.Disposable {
 		this.onRedeployRequested = undefined;
 		this.pendingRedeploy = false;
 		this.loggedCompileErrorPause = false;
-		this.statusBarItem.hide();
+		this.pausedOnError = false;
+		this.applyStatus('', '', false);
 	}
 
 	async redeploySyncedClasses(): Promise<boolean> {
@@ -172,14 +228,16 @@ export class LiveClassSyncService implements vscode.Disposable {
 			);
 			return false;
 		}
-		this.statusBarItem.text = '$(sync~spin) Redeploying classes...';
-		this.statusBarItem.show();
+		this.applyStatus('$(sync~spin) Redeploying classes...', 'Redeploying synced classes to WebLogic...', true);
 		const ok = await this.onRedeployRequested();
 		if (ok) {
 			this.clearPendingRedeploy();
 		} else {
-			this.statusBarItem.text = '$(sync) Classes synced (Click to Redeploy)';
-			this.statusBarItem.show();
+			this.applyStatus(
+				'$(sync) Classes synced (Click to Redeploy)',
+				'Compiled classes copied to exploded folder. Click to fast -redeploy -nostage on WebLogic.',
+				true
+			);
 		}
 		return ok;
 	}
@@ -229,12 +287,16 @@ export class LiveClassSyncService implements vscode.Disposable {
 					'[LiveClassSync] Paused .class sync because workspace contains Java compile errors.'
 				);
 			}
-			this.statusBarItem.text = '$(error) Class sync paused (Java errors)';
-			this.statusBarItem.tooltip = 'Fix Java compile errors to resume automatic .class sync.';
-			this.statusBarItem.show();
+			this.pausedOnError = true;
+			this.applyStatus(
+				'$(error) Class sync paused (Java errors)',
+				'Fix Java compile errors to resume automatic .class sync.',
+				true
+			);
 			return;
 		}
 		this.loggedCompileErrorPause = false;
+		this.pausedOnError = false;
 
 		const changes = Array.from(this.pendingChanges.values());
 		this.pendingChanges.clear();
@@ -302,14 +364,16 @@ export class LiveClassSyncService implements vscode.Disposable {
 		}
 
 		if (autoReloadActive) {
-			this.statusBarItem.text = `$(check) Classes synced (${copied})`;
-			this.statusBarItem.tooltip = isJavaDebugActive
-				? 'Classes synced alongside active Java Debug session (HCR).'
-				: 'Classes synced for WebLogic FastSwap.';
-			this.statusBarItem.show();
+			this.applyStatus(
+				`$(check) Classes synced (${copied})`,
+				isJavaDebugActive
+					? 'Classes synced alongside active Java Debug session (HCR).'
+					: 'Classes synced for WebLogic FastSwap.',
+				true
+			);
 			this.resetTimer = setTimeout(() => {
 				if (!this.pendingRedeploy) {
-					this.statusBarItem.hide();
+					this.applyStatus('', '', false);
 				}
 			}, 5000);
 			if (typeof this.resetTimer.unref === 'function') {
@@ -317,15 +381,17 @@ export class LiveClassSyncService implements vscode.Disposable {
 			}
 		} else {
 			this.pendingRedeploy = true;
-			this.statusBarItem.text = '$(sync) Classes synced (Click to Redeploy)';
-			this.statusBarItem.tooltip =
-				'Compiled classes copied to exploded folder. Click to fast -redeploy -nostage on WebLogic.';
-			this.statusBarItem.show();
+			this.applyStatus(
+				'$(sync) Classes synced (Click to Redeploy)',
+				'Compiled classes copied to exploded folder. Click to fast -redeploy -nostage on WebLogic.',
+				true
+			);
 		}
 	}
 
 	dispose(): void {
 		this.stopSession();
 		this.statusBarItem.dispose();
+		this._onDidChangeStatus.dispose();
 	}
 }

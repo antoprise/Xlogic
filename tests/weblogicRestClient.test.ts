@@ -130,12 +130,14 @@ describe('weblogicRestClient', () => {
 	});
 
 	it('accepts shutdown HTTP 200 and ECONNRESET / socket hang up after request send', async () => {
-		const url200 = await startMockServer((req, res) => {
+		let capturedShutdownBody = '';
+		const url200 = await startMockServer((req, res, body) => {
 			if (
 				req.method === 'POST' &&
 				req.url ===
 					'/management/weblogic/latest/domainRuntime/serverLifeCycleRuntimes/DefaultServer/shutdown'
 			) {
+				capturedShutdownBody = body;
 				res.writeHead(200, { 'Content-Type': 'application/json' });
 				res.end('{}');
 				return;
@@ -150,6 +152,10 @@ describe('weblogicRestClient', () => {
 		});
 		const res200 = await client200.shutdownServer('DefaultServer', false);
 		assert.equal(res200.ok, true);
+		assert.deepEqual(JSON.parse(capturedShutdownBody), {
+			ignoreSessions: true,
+			timeout: 10,
+		});
 
 		const urlReset = await startMockServer((req) => {
 			req.socket.destroy();
@@ -162,6 +168,63 @@ describe('weblogicRestClient', () => {
 		const resReset = await clientReset.shutdownServer('DefaultServer', false);
 		assert.equal(resReset.ok, true);
 		assert.equal(resReset.fallbackToCli, false);
+	});
+
+	it('retries shutdown with empty body on HTTP 400, recognizes SUSPENDING states, and supports forceShutdown', async () => {
+		const bodies: Array<{ url: string; body: unknown }> = [];
+		let attempt = 0;
+		const adminUrl = await startMockServer((req, res, body) => {
+			bodies.push({ url: req.url ?? '', body: body ? JSON.parse(body) : undefined });
+			if (
+				req.url ===
+				'/management/weblogic/latest/domainRuntime/serverLifeCycleRuntimes/DefaultServer/shutdown'
+			) {
+				attempt++;
+				if (attempt === 1) {
+					res.writeHead(400, { 'Content-Type': 'application/json' });
+					res.end(JSON.stringify({ detail: 'Unknown parameters' }));
+					return;
+				}
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end('{}');
+				return;
+			}
+			if (
+				req.url ===
+				'/management/weblogic/latest/domainRuntime/serverLifeCycleRuntimes/DefaultServer/forceShutdown'
+			) {
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end('{}');
+				return;
+			}
+			res.writeHead(404).end();
+		});
+
+		const client = new WebLogicRestClient({ adminUrl, username: 'weblogic', password: 'pw' });
+		const retryRes = await client.shutdownServer('DefaultServer', false);
+		assert.equal(retryRes.ok, true);
+		assert.equal(bodies.length, 2);
+		assert.deepEqual(bodies[0].body, { ignoreSessions: true, timeout: 10 });
+		assert.deepEqual(bodies[1].body, {});
+
+		const forceRes = await client.shutdownServer('DefaultServer', true);
+		assert.equal(forceRes.ok, true);
+		assert.match(bodies[2].url, /\/forceShutdown$/);
+		assert.deepEqual(bodies[2].body, {});
+
+		const suspendingUrl = await startMockServer((_req, res) => {
+			res.writeHead(500, { 'Content-Type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					detail: 'java.lang.IllegalStateException: trying to set illegal state, present state SUSPENDING',
+				})
+			);
+		});
+		const suspClient = new WebLogicRestClient({ adminUrl: suspendingUrl, username: 'weblogic', password: 'pw' });
+		const suspRes = await suspClient.shutdownServer('DefaultServer', false);
+		assert.equal(suspRes.ok, true);
+		assert.equal(suspRes.alreadyStopping, true);
+		assert.equal(suspRes.fallbackToCli, false);
 	});
 
 	it('polls HTTP 202 deployment jobs until completed and handles job failures', async () => {

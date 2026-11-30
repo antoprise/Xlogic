@@ -12,6 +12,7 @@ import {
 	extractWebLogicErrorSummary,
 	isAlreadyDeployedError,
 	isExistingDeploymentConflictError,
+	isServerAlreadyStoppingError,
 	isWebLogicAuthError,
 	maskSensitiveArgs,
 	maskSensitiveLogLine,
@@ -808,5 +809,28 @@ describe('weblogicCommandBuilder', () => {
 		assert.equal(untargetedUndeploy.args.includes('-targets'), false);
 		assert.equal(untargetedUndeploy.args.includes('-allversions'), true);
 		assert.equal(untargetedUndeploy.args.includes('-appversion'), false);
+	});
+
+	it('detects WLST SUSPENDING / SHUTTING_DOWN outputs as non-fatal already-stopping state', () => {
+		const positiveSamples = [
+			'WLSTException: Error occurred while performing shutdown : weblogic.server.ServerLifecycleException: java.lang.IllegalStateException: trying to set illegal state, present state SUSPENDING',
+			'weblogic.server.ServerLifecycleException: present state FORCE_SUSPENDING',
+			'Server DefaultServer is in present state SHUTTING_DOWN',
+			'Server is in present state SHUTDOWN',
+			'Server DefaultServer is already shutting down',
+		];
+		for (const sample of positiveSamples) {
+			assert.equal(isServerAlreadyStoppingError(sample), true, `Expected true for: ${sample}`);
+		}
+
+		const negativeSamples = [
+			'',
+			'Server DefaultServer is in present state RUNNING',
+			'[Security:090304]Authentication Failed: User weblogic denied',
+			'WLSTException: Error occurred while performing connect : Connection refused.',
+		];
+		for (const sample of negativeSamples) {
+			assert.equal(isServerAlreadyStoppingError(sample), false, `Expected false for: ${sample}`);
+		}
 	});
 });

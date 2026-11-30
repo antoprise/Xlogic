@@ -1,6 +1,9 @@
 import * as http from 'http';
 import * as https from 'https';
-import { parseVersionedAppReference } from './weblogicOutputParser';
+import {
+	isServerAlreadyStoppingError,
+	parseVersionedAppReference,
+} from './weblogicOutputParser';
 
 export interface WebLogicRestAppInfo {
 	name: string;
@@ -13,6 +16,7 @@ export interface WebLogicRestAppInfo {
 
 export interface WebLogicRestResult<T = void> {
 	ok: boolean;
+	alreadyStopping?: boolean;
 	data?: T;
 	statusCode?: number;
 	message?: string;
@@ -168,11 +172,39 @@ export class WebLogicRestClient {
 
 	async shutdownServer(serverName: string, force = false): Promise<WebLogicRestResult<void>> {
 		const action = force ? 'forceShutdown' : 'shutdown';
-		const res = await this.requestJson('POST', `/management/weblogic/latest/domainRuntime/serverLifeCycleRuntimes/${encodeURIComponent(serverName)}/${action}`, {});
+		const endpoint = `/management/weblogic/latest/domainRuntime/serverLifeCycleRuntimes/${encodeURIComponent(serverName)}/${action}`;
+		const payload: Record<string, unknown> = force ? {} : { ignoreSessions: true, timeout: 10 };
+
+		let res = await this.requestJson('POST', endpoint, payload);
+		let evaluated = this.evaluateShutdownResponse(res);
+		if (evaluated) {
+			return evaluated;
+		}
+
+		if (!force && res.statusCode === 400) {
+			res = await this.requestJson('POST', endpoint, {});
+			evaluated = this.evaluateShutdownResponse(res);
+			if (evaluated) {
+				return evaluated;
+			}
+		}
+
+		return classifyHttpError<void>(res);
+	}
+
+	private evaluateShutdownResponse(res: HttpJsonResponse): WebLogicRestResult<void> | undefined {
 		if (res.requestSent && (res.networkErrorCode === 'ECONNRESET' || /socket\s+hang\s+up|ECONNRESET/i.test(res.errorMessage ?? ''))) {
 			return { ok: true, isAuthError: false, fallbackToCli: false, message: 'Shutdown accepted (server closed connection).' };
 		}
-		return res.ok ? { ok: true, statusCode: res.statusCode, isAuthError: false, fallbackToCli: false } : classifyHttpError<void>(res);
+		if (res.ok) {
+			return { ok: true, statusCode: res.statusCode, isAuthError: false, fallbackToCli: false };
+		}
+		const errMsg = extractRestErrorMessage(res.data, res.rawText, res.statusCode);
+		const combinedText = `${errMsg}\n${res.rawText ?? ''}`;
+		if (isServerAlreadyStoppingError(combinedText) || /\b(?:SUSPENDING|FORCE_SUSPENDING|SHUTTING_DOWN)\b/i.test(combinedText)) {
+			return { ok: true, alreadyStopping: true, statusCode: res.statusCode, isAuthError: false, fallbackToCli: false, message: errMsg };
+		}
+		return undefined;
 	}
 
 	async deployApp(name: string, sourcePath: string, targetServer: string, nostage: boolean): Promise<WebLogicRestResult<void>> {

@@ -544,6 +544,7 @@ export {
 	extractWebLogicErrorSummary,
 	isAlreadyDeployedError,
 	isExistingDeploymentConflictError,
+	isServerAlreadyStoppingError,
 	isWebLogicAuthError,
 	maskSensitiveArgs,
 	maskSensitiveLogLine,

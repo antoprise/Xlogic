@@ -61,6 +61,20 @@ export function isAlreadyDeployedError(output: string): boolean {
 }
 
 /**
+ * Detects WebLogic/WLST responses indicating a server shutdown/suspension is already in progress.
+ */
+export function isServerAlreadyStoppingError(output: string): boolean {
+	if (!output || output.trim().length === 0) {
+		return false;
+	}
+	return (
+		/\bpresent\s+state\s+(?:SUSPENDING|FORCE_SUSPENDING|SHUTTING_DOWN|SHUTDOWN)\b/i.test(output) ||
+		/\balready\s+(?:shutting\s+down|suspending)\b/i.test(output) ||
+		/\b(?:in|current)\s+state\s+(?:SUSPENDING|FORCE_SUSPENDING|SHUTTING_DOWN)\b/i.test(output)
+	);
+}
+
+/**
  * Identifies WebLogic deployment failures caused by a conflicting existing deployment
  * of the target application (version mismatch, staging-mode mismatch, source-path mismatch,
  * archived vs exploded mismatch, or stuck invalid state) where undeploying the matching

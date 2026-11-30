@@ -1,19 +1,25 @@
 import * as vscode from 'vscode';
 import { resolveExpectedArchivePath } from '../core/deploy/ojdeployCommandBuilder';
 import { ServersTreeDataProvider } from '../providers/serversTreeDataProvider';
+import { EnvironmentDoctorService } from '../services/environmentDoctorService';
 import { WebLogicServerService } from '../services/weblogicServerService';
+import { StatusBarHub } from '../ui/statusBarHub';
+import { WebLogicLogTerminal } from '../ui/weblogicLogTerminal';
 import { CommandTargetArg } from './projectCommands';
 
 export interface ServerCommandDependencies {
 	weblogicService: WebLogicServerService;
 	serversProvider: ServersTreeDataProvider;
+	statusBarHub: StatusBarHub;
+	logTerminal: WebLogicLogTerminal;
+	environmentDoctor: EnvironmentDoctorService;
 }
 
 /**
  * Registers WebLogic Server lifecycle, credential, and `weblogic.Deployer` commands.
  */
 export function registerServerCommands(deps: ServerCommandDependencies): vscode.Disposable[] {
-	const { weblogicService, serversProvider } = deps;
+	const { weblogicService, serversProvider, statusBarHub, logTerminal, environmentDoctor } = deps;
 
 	return [
 		vscode.commands.registerCommand(
@@ -137,6 +143,27 @@ export function registerServerCommands(deps: ServerCommandDependencies): vscode.
 					profile: target?.profile,
 				});
 				serversProvider.refresh();
+			}
+		),
+
+		vscode.commands.registerCommand(
+			'jdeveloper.openStatusBarHub',
+			async () => {
+				await statusBarHub.openHubMenu();
+			}
+		),
+
+		vscode.commands.registerCommand(
+			'jdeveloper.openWebLogicLogTerminal',
+			() => {
+				logTerminal.show(false);
+			}
+		),
+
+		vscode.commands.registerCommand(
+			'jdeveloper.runEnvironmentDoctor',
+			async () => {
+				await environmentDoctor.runDoctor();
 			}
 		),
 	];
