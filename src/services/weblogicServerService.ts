@@ -14,14 +14,21 @@ import {
 	buildStartWebLogicCommand,
 	buildStopWebLogicCommand,
 	buildWebLogicDeployerCommand,
+	extractPreviouslyDeployedVersion,
+	extractWebLogicErrorSummary,
 	isAlreadyDeployedError,
+	isWebLogicAuthError,
 	maskSensitiveArgs,
 	maskSensitiveLogLine,
 	parseListAppsOutput,
+	parseVersionedAppReference,
 	resolveWebLogicJar,
+	VersionedAppReference,
 } from '../core/weblogic/weblogicCommandBuilder';
 import {
+	buildWebLogicSecretKey,
 	discoverLocalWebLogicDomains,
+	normalizeDomainId,
 	WebLogicDomainProfile,
 } from '../core/weblogic/weblogicDomainInspector';
 import { ApplicationDiscoveryService } from './applicationDiscoveryService';
@@ -48,6 +55,8 @@ export interface PackageAndDeploySelection {
 	workspace?: JDeveloperWorkspace;
 	project?: JDeveloperProject;
 	profile?: JDeveloperDeploymentProfile;
+	noCompile?: boolean;
+	suppressSuccessNotification?: boolean;
 }
 
 interface ManagedServerEntry {
@@ -58,7 +67,6 @@ interface ManagedServerEntry {
 	debugPort?: number;
 }
 
-const SECRET_KEY_PREFIX = 'jdeveloper.weblogic.password.';
 const PORT_POLL_INTERVAL_MS = 8000;
 const PORT_PROBE_TIMEOUT_MS = 600;
 
@@ -90,11 +98,6 @@ function probeTcpPort(host: string, port: number, timeoutMs = PORT_PROBE_TIMEOUT
 			finish(false);
 		}
 	});
-}
-
-function normalizePathKey(targetPath: string): string {
-	const resolved = path.resolve(targetPath);
-	return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
 export class WebLogicServerService implements vscode.Disposable {
@@ -131,7 +134,7 @@ export class WebLogicServerService implements vscode.Disposable {
 		if (configured.length === 0) {
 			return undefined;
 		}
-		return normalizePathKey(configured);
+		return normalizeDomainId(configured);
 	}
 
 	isActiveDomain(domain: WebLogicDomainProfile): boolean {
@@ -144,6 +147,65 @@ export class WebLogicServerService implements vscode.Disposable {
 
 	getLiveDeployedApps(domainId: string): readonly string[] | undefined {
 		return this.liveAppsByDomain.get(domainId);
+	}
+
+	async isTcpPortOpen(host: string, port: number): Promise<boolean> {
+		return probeTcpPort(host, port);
+	}
+
+	async resolveDomainForAction(
+		explicitDomain?: WebLogicDomainProfile,
+		promptIfAmbiguous = true
+	): Promise<WebLogicDomainProfile | undefined> {
+		return this.resolveDomain(explicitDomain, promptIfAmbiguous);
+	}
+
+	async waitForTcpPort(
+		host: string,
+		port: number,
+		timeoutMs: number,
+		token?: vscode.CancellationToken
+	): Promise<boolean> {
+		const deadline = Date.now() + timeoutMs;
+		while (Date.now() < deadline) {
+			if (token?.isCancellationRequested) {
+				return false;
+			}
+			if (await probeTcpPort(host, port)) {
+				return true;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 1000));
+		}
+		return false;
+	}
+
+	async waitForServerRunning(
+		domain: WebLogicDomainProfile,
+		timeoutMs: number,
+		token?: vscode.CancellationToken
+	): Promise<boolean> {
+		const deadline = Date.now() + timeoutMs;
+		while (Date.now() < deadline) {
+			if (token?.isCancellationRequested) {
+				return false;
+			}
+			const status = this.getServerStatus(domain);
+			if (status.state === 'running' || status.state === 'runningExternal') {
+				return true;
+			}
+			// If we launched it and the process already exited (back to stopped), stop waiting immediately
+			if (status.state === 'stopped' && !this.managedServers.has(domain.id)) {
+				const open = await probeTcpPort(domain.connectHost, domain.listenPort);
+				if (open) {
+					this.portOpenCache.set(`${domain.connectHost}:${domain.listenPort}`, true);
+					this._onDidChange.fire();
+					return true;
+				}
+				return false;
+			}
+			await new Promise((resolve) => setTimeout(resolve, 1500));
+		}
+		return false;
 	}
 
 	getEffectiveAdminUrl(domain: WebLogicDomainProfile): string {
@@ -276,7 +338,7 @@ export class WebLogicServerService implements vscode.Disposable {
 		}
 		await vscode.workspace
 			.getConfiguration('jdeveloper')
-			.update('weblogicDomainHome', target.domainHome, vscode.ConfigurationTarget.Global);
+			.update('weblogicDomainHome', target.domainHome, this.resolveConfigTarget('weblogicDomainHome'));
 		logLine(
 			this.jdevOutputChannel,
 			`Set active WebLogic domain: ${target.displayName} (${target.domainHome})`
@@ -508,9 +570,10 @@ export class WebLogicServerService implements vscode.Disposable {
 			this._onDidChange.fire();
 		}
 
+		const adminUrl = this.getEffectiveAdminUrl(target);
 		const spec = buildStopWebLogicCommand({
 			domain: target,
-			adminUrl: this.getEffectiveAdminUrl(target),
+			adminUrl,
 			username: creds.username,
 			password: creds.password,
 		});
@@ -518,7 +581,9 @@ export class WebLogicServerService implements vscode.Disposable {
 		this.serverOutputChannel.show(true);
 		logLine(this.serverOutputChannel, `=== ${spec.label} ===`);
 		logLine(this.serverOutputChannel, `Admin URL: ${spec.env.ADMIN_URL}`);
+		logLine(this.serverOutputChannel, `Username: ${creds.username}`);
 
+		let combinedOutput = '';
 		const exitCode = await vscode.window.withProgress(
 			{
 				location: vscode.ProgressLocation.Notification,
@@ -528,6 +593,8 @@ export class WebLogicServerService implements vscode.Disposable {
 			(_progress, token) =>
 				new Promise<number | null>((resolve) => {
 					let settled = false;
+					let stdoutBuf = '';
+					let stderrBuf = '';
 					const child = spawn(spec.executablePath, spec.args, {
 						cwd: spec.cwd,
 						env: spec.env,
@@ -539,23 +606,37 @@ export class WebLogicServerService implements vscode.Disposable {
 						killProcessTree(child);
 					});
 
-					const appendChunk = (chunk: Buffer): void => {
-						for (const line of chunk.toString('utf8').split(/\r?\n/)) {
-							const masked = maskSensitiveLogLine(line.trimEnd());
-							if (masked.length > 0) {
-								this.serverOutputChannel.appendLine(`[stop] ${masked}`);
-							}
+					const appendLine = (rawLine: string): void => {
+						const masked = maskSensitiveLogLine(rawLine.trimEnd());
+						if (masked.length > 0) {
+							combinedOutput += `${masked}\n`;
+							this.serverOutputChannel.appendLine(`[stop] ${masked}`);
 						}
 					};
 
-					child.stdout?.on('data', appendChunk);
-					child.stderr?.on('data', appendChunk);
+					const flush = (chunk: string, buf: string): string => {
+						const combined = buf + chunk;
+						const lines = combined.split(/\r?\n/);
+						const rem = lines.pop() ?? '';
+						for (const line of lines) {
+							appendLine(line);
+						}
+						return rem;
+					};
+
+					child.stdout?.on('data', (chunk: Buffer) => {
+						stdoutBuf = flush(chunk.toString('utf8'), stdoutBuf);
+					});
+					child.stderr?.on('data', (chunk: Buffer) => {
+						stderrBuf = flush(chunk.toString('utf8'), stderrBuf);
+					});
 					child.on('error', (err) => {
 						if (settled) {
 							return;
 						}
 						settled = true;
 						cancelDisposable.dispose();
+						combinedOutput += `${err.message}\n`;
 						logLine(this.serverOutputChannel, `[ERROR] stopWebLogic failed: ${err.message}`);
 						resolve(null);
 					});
@@ -565,6 +646,12 @@ export class WebLogicServerService implements vscode.Disposable {
 						}
 						settled = true;
 						cancelDisposable.dispose();
+						if (stdoutBuf.trim().length > 0) {
+							appendLine(stdoutBuf);
+						}
+						if (stderrBuf.trim().length > 0) {
+							appendLine(stderrBuf);
+						}
 						resolve(code);
 					});
 				})
@@ -581,20 +668,21 @@ export class WebLogicServerService implements vscode.Disposable {
 		}
 
 		const hasManaged = this.managedServers.has(target.id);
-		const actions = hasManaged
-			? ['Force Kill Server', 'Update Credentials', 'Show Output']
-			: ['Update Credentials', 'Show Output'];
-		const clicked = await vscode.window.showErrorMessage(
-			`Graceful stop for "${target.adminServerName}" exited with code ${exitCode ?? 'unknown'}.`,
-			...actions
-		);
-		if (clicked === 'Force Kill Server') {
-			await this.forceKillServer(target);
-		} else if (clicked === 'Update Credentials') {
-			await this.setCredentials(target);
-		} else if (clicked === 'Show Output') {
-			this.serverOutputChannel.show(true);
-		}
+		await this.notifyWebLogicFailure({
+			operationLabel: `Graceful stop for "${target.adminServerName}"`,
+			domain: target,
+			username: creds.username,
+			adminUrl,
+			exitCode,
+			combinedOutput,
+			outputChannel: this.serverOutputChannel,
+			extraActions: hasManaged ? ['Force Kill Server'] : [],
+			onExtraAction: async (clicked) => {
+				if (clicked === 'Force Kill Server') {
+					await this.forceKillServer(target);
+				}
+			},
+		});
 		return false;
 	}
 
@@ -667,16 +755,24 @@ export class WebLogicServerService implements vscode.Disposable {
 			return [];
 		}
 
+		const adminUrl = this.getEffectiveAdminUrl(target);
 		const spec = buildWebLogicDeployerCommand({
 			javaHome: prereqs.javaHome,
 			weblogicJarPath: prereqs.weblogicJarPath,
-			adminUrl: this.getEffectiveAdminUrl(target),
+			adminUrl,
 			username: creds.username,
 			password: creds.password,
 			action: 'listapps',
 		});
 
-		const result = await this.runDeployerProcess(spec, !silent, true);
+		if (!silent) {
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] Listing deployed applications on ${target.adminServerName} (${adminUrl}) as "${creds.username}"...`
+			);
+		}
+
+		const result = await this.runDeployerProcess(spec, !silent, silent);
 		if (result.exitCode === 0) {
 			const apps = parseListAppsOutput(result.stdout);
 			this.liveAppsByDomain.set(target.id, apps);
@@ -691,16 +787,20 @@ export class WebLogicServerService implements vscode.Disposable {
 		}
 
 		if (!silent) {
-			const action = await vscode.window.showErrorMessage(
-				`Failed to list deployed applications (exit code ${result.exitCode ?? 'unknown'}).`,
-				'Update Credentials',
-				'Show Output'
+			await this.notifyWebLogicFailure({
+				operationLabel: 'Listing deployed applications',
+				domain: target,
+				username: creds.username,
+				adminUrl,
+				exitCode: result.exitCode,
+				combinedOutput: result.combinedOutput,
+				outputChannel: this.jdevOutputChannel,
+			});
+		} else if (isWebLogicAuthError(result.combinedOutput)) {
+			logLine(
+				this.jdevOutputChannel,
+				`[WARN] [WebLogic] Background -listapps failed authentication for "${creds.username}" on "${target.displayName}" (${adminUrl}).`
 			);
-			if (action === 'Update Credentials') {
-				await this.setCredentials(target);
-			} else if (action === 'Show Output') {
-				this.jdevOutputChannel.show(true);
-			}
 		}
 		return [];
 	}
@@ -710,6 +810,7 @@ export class WebLogicServerService implements vscode.Disposable {
 		archivePath?: string;
 		appName?: string;
 		redeploy?: boolean;
+		suppressSuccessNotification?: boolean;
 	}): Promise<boolean> {
 		const target = await this.resolveDomain(options.domain, true);
 		if (!target) {
@@ -865,19 +966,21 @@ export class WebLogicServerService implements vscode.Disposable {
 				`[WebLogic] ${verb} "${appName}" to ${target.adminServerName} in ${elapsedSec}s.`
 			);
 			void this.listDeployedApps(target, true);
-			void vscode.window
-				.showInformationMessage(
-					`${verb} "${appName}" to WebLogic "${target.adminServerName}" in ${elapsedSec}s.`,
-					'Open Admin Console',
-					'Show Output'
-				)
-				.then((clicked) => {
-					if (clicked === 'Open Admin Console') {
-						void this.openAdminConsole(target);
-					} else if (clicked === 'Show Output') {
-						this.jdevOutputChannel.show(true);
-					}
-				});
+			if (!options.suppressSuccessNotification) {
+				void vscode.window
+					.showInformationMessage(
+						`${verb} "${appName}" to WebLogic "${target.adminServerName}" in ${elapsedSec}s.`,
+						'Open Admin Console',
+						'Show Output'
+					)
+					.then((clicked) => {
+						if (clicked === 'Open Admin Console') {
+							void this.openAdminConsole(target);
+						} else if (clicked === 'Show Output') {
+							this.jdevOutputChannel.show(true);
+						}
+					});
+			}
 			return true;
 		}
 
@@ -885,19 +988,15 @@ export class WebLogicServerService implements vscode.Disposable {
 			this.jdevOutputChannel,
 			`[ERROR] [WebLogic] Deployment of "${appName}" failed (exit code: ${result.exitCode ?? 'null'}).`
 		);
-		void vscode.window
-			.showErrorMessage(
-				`WebLogic deployment of "${appName}" failed (exit code ${result.exitCode ?? 'unknown'}).`,
-				'Update Credentials',
-				'Show Output'
-			)
-			.then((clicked) => {
-				if (clicked === 'Update Credentials') {
-					void this.setCredentials(target);
-				} else if (clicked === 'Show Output') {
-					this.jdevOutputChannel.show(true);
-				}
-			});
+		void this.notifyWebLogicFailure({
+			operationLabel: `WebLogic deployment of "${appName}"`,
+			domain: target,
+			username: creds.username,
+			adminUrl,
+			exitCode: result.exitCode,
+			combinedOutput: result.combinedOutput,
+			outputChannel: this.jdevOutputChannel,
+		});
 		return false;
 	}
 
@@ -925,10 +1024,11 @@ export class WebLogicServerService implements vscode.Disposable {
 			return false;
 		}
 
+		const adminUrl = this.getEffectiveAdminUrl(target);
 		const spec = buildWebLogicDeployerCommand({
 			javaHome: prereqs.javaHome,
 			weblogicJarPath: prereqs.weblogicJarPath,
-			adminUrl: this.getEffectiveAdminUrl(target),
+			adminUrl,
 			username: creds.username,
 			password: creds.password,
 			action: 'redeploy',
@@ -950,13 +1050,15 @@ export class WebLogicServerService implements vscode.Disposable {
 			return true;
 		}
 
-		const action = await vscode.window.showErrorMessage(
-			`Failed to redeploy "${appName}" (exit code ${result.exitCode ?? 'unknown'}).`,
-			'Show Output'
-		);
-		if (action === 'Show Output') {
-			this.jdevOutputChannel.show(true);
-		}
+		await this.notifyWebLogicFailure({
+			operationLabel: `Redeploy "${appName}"`,
+			domain: target,
+			username: creds.username,
+			adminUrl,
+			exitCode: result.exitCode,
+			combinedOutput: result.combinedOutput,
+			outputChannel: this.jdevOutputChannel,
+		});
 		return false;
 	}
 
@@ -966,8 +1068,11 @@ export class WebLogicServerService implements vscode.Disposable {
 			return false;
 		}
 
+		const ref = parseVersionedAppReference(appName);
+		const displayApp = ref.appVersion ? `${ref.name} (version "${ref.appVersion}")` : ref.name;
+
 		const confirm = await vscode.window.showWarningMessage(
-			`Undeploy "${appName}" from WebLogic Server "${target.adminServerName}" (${target.displayName})?`,
+			`Undeploy "${displayApp}" from WebLogic Server "${target.adminServerName}" (${target.displayName})?`,
 			{ modal: true },
 			'Undeploy'
 		);
@@ -993,14 +1098,16 @@ export class WebLogicServerService implements vscode.Disposable {
 			return false;
 		}
 
+		const adminUrl = this.getEffectiveAdminUrl(target);
 		const spec = buildWebLogicDeployerCommand({
 			javaHome: prereqs.javaHome,
 			weblogicJarPath: prereqs.weblogicJarPath,
-			adminUrl: this.getEffectiveAdminUrl(target),
+			adminUrl,
 			username: creds.username,
 			password: creds.password,
 			action: 'undeploy',
-			appName,
+			appName: ref.name,
+			appVersion: ref.appVersion,
 			targetServer: target.adminServerName,
 			verbose: true,
 		});
@@ -1013,18 +1120,20 @@ export class WebLogicServerService implements vscode.Disposable {
 		if (result.exitCode === 0) {
 			void this.listDeployedApps(target, true);
 			vscode.window.showInformationMessage(
-				`Undeployed "${appName}" from "${target.adminServerName}".`
+				`Undeployed "${displayApp}" from "${target.adminServerName}".`
 			);
 			return true;
 		}
 
-		const action = await vscode.window.showErrorMessage(
-			`Failed to undeploy "${appName}" (exit code ${result.exitCode ?? 'unknown'}).`,
-			'Show Output'
-		);
-		if (action === 'Show Output') {
-			this.jdevOutputChannel.show(true);
-		}
+		await this.notifyWebLogicFailure({
+			operationLabel: `Undeploy "${displayApp}"`,
+			domain: target,
+			username: creds.username,
+			adminUrl,
+			exitCode: result.exitCode,
+			combinedOutput: result.combinedOutput,
+			outputChannel: this.jdevOutputChannel,
+		});
 		return false;
 	}
 
@@ -1066,7 +1175,7 @@ export class WebLogicServerService implements vscode.Disposable {
 			workspace,
 			project,
 			profile,
-			mode: 'deploy',
+			mode: selection?.noCompile ? 'deployNoCompile' : 'deploy',
 			suppressSuccessNotification: true,
 		});
 		if (!packaged) {
@@ -1095,7 +1204,291 @@ export class WebLogicServerService implements vscode.Disposable {
 			domain: targetDomain,
 			archivePath,
 			appName,
+			suppressSuccessNotification: selection?.suppressSuccessNotification,
 		});
+	}
+
+	async undeployAppSilent(
+		domain: WebLogicDomainProfile,
+		appName: string,
+		appVersion?: string,
+		explicitCreds?: { username: string; password: string }
+	): Promise<boolean> {
+		await this.probeAllDomainPorts();
+		const status = this.getServerStatus(domain);
+		if (status.state !== 'running' && status.state !== 'runningExternal') {
+			return false;
+		}
+
+		const prereqs = await this.resolveDeployerPrereqs(true);
+		const creds = explicitCreds ?? (await this.getStoredCredentials(domain));
+		if (!prereqs || !creds) {
+			return false;
+		}
+
+		const parsed = parseVersionedAppReference(appName);
+		const targetName = parsed.name;
+		const targetVersion = appVersion?.trim() || parsed.appVersion;
+
+		const spec = buildWebLogicDeployerCommand({
+			javaHome: prereqs.javaHome,
+			weblogicJarPath: prereqs.weblogicJarPath,
+			adminUrl: this.getEffectiveAdminUrl(domain),
+			username: creds.username,
+			password: creds.password,
+			action: 'undeploy',
+			appName: targetName,
+			appVersion: targetVersion,
+			targetServer: domain.adminServerName,
+			verbose: true,
+		});
+
+		const versionNote = targetVersion ? ` (version "${targetVersion}")` : '';
+		this.jdevOutputChannel.show(true);
+		logLine(
+			this.jdevOutputChannel,
+			`[WebLogic] Undeploying "${targetName}"${versionNote} from ${domain.adminServerName}...`
+		);
+		logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
+
+		const result = await this.runDeployerProcess(spec, true, false);
+		if (result.exitCode === 0) {
+			const current = this.liveAppsByDomain.get(domain.id);
+			if (current) {
+				this.liveAppsByDomain.set(
+					domain.id,
+					current.filter((entry) => {
+						const ref = parseVersionedAppReference(entry);
+						if (ref.name.toLowerCase() !== targetName.toLowerCase()) {
+							return true;
+						}
+						if (targetVersion && ref.appVersion) {
+							return ref.appVersion.toLowerCase() !== targetVersion.toLowerCase();
+						}
+						return false;
+					})
+				);
+				this._onDidChange.fire();
+			}
+			return true;
+		}
+		return false;
+	}
+
+	async deployExplodedToWebLogic(options: {
+		domain: WebLogicDomainProfile;
+		explodedDir: string;
+		appName: string;
+		forceCleanDeploy?: boolean;
+		suppressSuccessNotification?: boolean;
+	}): Promise<boolean> {
+		const target = options.domain;
+		if (!fs.existsSync(options.explodedDir)) {
+			const msg = `Exploded directory not found: ${options.explodedDir}`;
+			logLine(this.jdevOutputChannel, `[ERROR] [WebLogic] ${msg}`);
+			vscode.window.showErrorMessage(msg);
+			return false;
+		}
+
+		await this.probeAllDomainPorts();
+		const status = this.getServerStatus(target);
+		if (status.state !== 'running' && status.state !== 'runningExternal') {
+			logLine(
+				this.jdevOutputChannel,
+				`[WARN] [WebLogic] Cannot deploy exploded "${options.appName}": server "${target.displayName}" is ${status.state} on ${target.connectHost}:${target.listenPort}.`
+			);
+			const choice = await vscode.window.showWarningMessage(
+				`WebLogic Server "${target.displayName}" is not running on port ${target.listenPort}.`,
+				'Start Server',
+				'Show Output'
+			);
+			if (choice === 'Start Server') {
+				await this.startServer(target);
+			} else if (choice === 'Show Output') {
+				this.jdevOutputChannel.show(true);
+			}
+			return false;
+		}
+
+		const prereqs = await this.resolveDeployerPrereqs(false);
+		if (!prereqs) {
+			return false;
+		}
+
+		const creds = await this.getOrPromptCredentials(target, false);
+		if (!creds) {
+			logLine(
+				this.jdevOutputChannel,
+				`[WARN] [WebLogic] Exploded deploy cancelled: WebLogic credentials were not provided for "${target.displayName}".`
+			);
+			vscode.window.showWarningMessage(
+				`WebLogic deployment cancelled: credentials for "${target.displayName}" were not provided.`
+			);
+			return false;
+		}
+
+		const adminUrl = this.getEffectiveAdminUrl(target);
+		const appName = options.appName.trim();
+		const lowerApp = appName.toLowerCase();
+
+		if (options.forceCleanDeploy) {
+			await this.listDeployedApps(target, true);
+			const candidateEntries = [
+				...(this.liveAppsByDomain.get(target.id) ?? []),
+				...target.apps.map((a) => a.name),
+			];
+			const conflicts = new Map<string, VersionedAppReference>();
+			for (const entry of candidateEntries) {
+				const ref = parseVersionedAppReference(entry);
+				if (ref.name.toLowerCase() === lowerApp) {
+					const dedupeKey = `${ref.name.toLowerCase()}#${(ref.appVersion ?? '').toLowerCase()}`;
+					if (!conflicts.has(dedupeKey)) {
+						conflicts.set(dedupeKey, ref);
+					}
+				}
+			}
+			for (const conflict of conflicts.values()) {
+				const versionNote = conflict.appVersion ? ` (version "${conflict.appVersion}")` : '';
+				logLine(
+					this.jdevOutputChannel,
+					`[WebLogic] Removing existing deployment "${conflict.name}"${versionNote} before exploded -nostage deploy...`
+				);
+				await this.undeployAppSilent(target, conflict.name, conflict.appVersion, creds);
+			}
+		}
+
+		const runExplodedAction = async (action: 'deploy' | 'redeploy') => {
+			const spec = buildWebLogicDeployerCommand({
+				javaHome: prereqs.javaHome,
+				weblogicJarPath: prereqs.weblogicJarPath,
+				adminUrl,
+				username: creds.username,
+				password: creds.password,
+				action,
+				appName,
+				targetServer: target.adminServerName,
+				archivePath: action === 'deploy' ? options.explodedDir : undefined,
+				nostage: true,
+				verbose: true,
+			});
+
+			this.jdevOutputChannel.show(true);
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] ${action === 'redeploy' ? 'Fast Redeploying (-nostage)' : 'Deploying Exploded (-nostage)'} ${options.explodedDir} as "${appName}" to ${target.adminServerName} (${adminUrl})...`
+			);
+			logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
+			return this.runDeployerProcess(spec, true, false);
+		};
+
+		const startTime = Date.now();
+		let activeAction: 'deploy' | 'redeploy' = options.forceCleanDeploy ? 'deploy' : 'redeploy';
+		let result = await runExplodedAction(activeAction);
+
+		if (
+			activeAction === 'redeploy' &&
+			result.exitCode !== 0 &&
+			!result.cancelled &&
+			!result.spawnError &&
+			/(?:not\s+(?:currently\s+)?deployed|not\s+found|does\s+not\s+exist|unknown\s+application)/i.test(
+				result.combinedOutput
+			)
+		) {
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] "${appName}" is not currently deployed on ${target.adminServerName}; running clean -deploy -nostage...`
+			);
+			activeAction = 'deploy';
+			result = await runExplodedAction('deploy');
+		}
+
+		// One-time auto-recovery for [Deployer:149082] when an app was previously deployed with a version
+		if (result.exitCode !== 0 && !result.cancelled && !result.spawnError) {
+			const prevVersion = extractPreviouslyDeployedVersion(result.combinedOutput);
+			if (prevVersion) {
+				logLine(
+					this.jdevOutputChannel,
+					`[WebLogic] Detected previously deployed version "${prevVersion}" of "${appName}" ([Deployer:149082]); undeploying versioned app and retrying -deploy -nostage once...`
+				);
+				const undeployed = await this.undeployAppSilent(
+					target,
+					appName,
+					prevVersion,
+					creds
+				);
+				if (undeployed) {
+					activeAction = 'deploy';
+					result = await runExplodedAction('deploy');
+				}
+			}
+		}
+
+		const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
+		if (result.cancelled) {
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] Exploded deployment of "${appName}" cancelled after ${elapsedSec}s.`
+			);
+			return false;
+		}
+
+		if (result.spawnError) {
+			logLine(
+				this.jdevOutputChannel,
+				`[ERROR] [WebLogic] Failed to launch weblogic.Deployer: ${result.spawnError}`
+			);
+			void vscode.window
+				.showErrorMessage(
+					`Failed to run weblogic.Deployer: ${result.spawnError}`,
+					'Show Output'
+				)
+				.then((clicked) => {
+					if (clicked === 'Show Output') {
+						this.jdevOutputChannel.show(true);
+					}
+				});
+			return false;
+		}
+
+		if (result.exitCode !== 0) {
+			logLine(
+				this.jdevOutputChannel,
+				`[ERROR] [WebLogic] Exploded deployment of "${appName}" failed (exit code: ${result.exitCode ?? 'null'}).`
+			);
+			void this.notifyWebLogicFailure({
+				operationLabel: `WebLogic exploded deployment of "${appName}"`,
+				domain: target,
+				username: creds.username,
+				adminUrl,
+				exitCode: result.exitCode,
+				combinedOutput: result.combinedOutput,
+				outputChannel: this.jdevOutputChannel,
+			});
+			return false;
+		}
+
+		logLine(
+			this.jdevOutputChannel,
+			`[WebLogic] Exploded "${appName}" ready (-nostage) on ${target.adminServerName} in ${elapsedSec}s.`
+		);
+		void this.listDeployedApps(target, true);
+
+		if (!options.suppressSuccessNotification) {
+			void vscode.window
+				.showInformationMessage(
+					`Exploded "${appName}" deployed (-nostage) to "${target.adminServerName}" in ${elapsedSec}s.`,
+					'Open Admin Console',
+					'Show Output'
+				)
+				.then((clicked) => {
+					if (clicked === 'Open Admin Console') {
+						void this.openAdminConsole(target);
+					} else if (clicked === 'Show Output') {
+						this.jdevOutputChannel.show(true);
+					}
+				});
+		}
+		return true;
 	}
 
 	private async resolveDeployerPrereqs(
@@ -1148,8 +1541,68 @@ export class WebLogicServerService implements vscode.Disposable {
 		};
 	}
 
+	private resolveConfigTarget(key: string): vscode.ConfigurationTarget {
+		const inspect = vscode.workspace.getConfiguration('jdeveloper').inspect<string>(key);
+		return inspect?.workspaceValue !== undefined
+			? vscode.ConfigurationTarget.Workspace
+			: vscode.ConfigurationTarget.Global;
+	}
+
+	private async notifyWebLogicFailure(options: {
+		operationLabel: string;
+		domain: WebLogicDomainProfile;
+		username: string;
+		adminUrl: string;
+		exitCode: number | null;
+		combinedOutput: string;
+		outputChannel: vscode.OutputChannel;
+		extraActions?: readonly string[];
+		onExtraAction?: (action: string) => Promise<void>;
+	}): Promise<void> {
+		const summary = extractWebLogicErrorSummary(options.combinedOutput);
+		const isAuthFailure = isWebLogicAuthError(options.combinedOutput);
+		const extra = options.extraActions ?? [];
+
+		if (summary) {
+			logLine(options.outputChannel, `[ERROR] [WebLogic] ${summary}`);
+		}
+
+		if (isAuthFailure) {
+			await this.secrets.delete(this.getSecretKey(options.domain));
+			logLine(
+				options.outputChannel,
+				`[WARN] [WebLogic] Cleared cached password for "${options.domain.displayName}" after authentication failure (username: "${options.username}", adminUrl: ${options.adminUrl}).`
+			);
+			const message = `WebLogic authentication failed for "${options.username}" on "${options.domain.displayName}" (${options.adminUrl})${summary ? `: ${summary}` : '.'}`;
+			const clicked = await vscode.window.showErrorMessage(
+				message,
+				'Update Credentials',
+				...extra,
+				'Show Output'
+			);
+			if (clicked === 'Update Credentials') {
+				await this.setCredentials(options.domain);
+			} else if (clicked === 'Show Output') {
+				options.outputChannel.show(true);
+			} else if (clicked && options.onExtraAction) {
+				await options.onExtraAction(clicked);
+			}
+			return;
+		}
+
+		const message = summary
+			? `${options.operationLabel} failed: ${summary}`
+			: `${options.operationLabel} failed (exit code ${options.exitCode ?? 'unknown'}).`;
+		const clicked = await vscode.window.showErrorMessage(message, ...extra, 'Show Output');
+		if (clicked === 'Show Output') {
+			options.outputChannel.show(true);
+		} else if (clicked && options.onExtraAction) {
+			await options.onExtraAction(clicked);
+		}
+	}
+
 	private getSecretKey(domain: WebLogicDomainProfile): string {
-		return `${SECRET_KEY_PREFIX}${domain.id}`;
+		return buildWebLogicSecretKey(domain.domainHome);
 	}
 
 	private async getStoredCredentials(
@@ -1183,7 +1636,8 @@ export class WebLogicServerService implements vscode.Disposable {
 
 		if (forcePrompt) {
 			const enteredUser = await vscode.window.showInputBox({
-				prompt: `WebLogic Admin username for "${domain.displayName}"`,
+				title: `WebLogic Credentials — ${domain.displayName}`,
+				prompt: `WebLogic Admin username for "${domain.displayName}" (${this.getEffectiveAdminUrl(domain)})`,
 				value: username,
 				ignoreFocusOut: true,
 			});
@@ -1191,11 +1645,16 @@ export class WebLogicServerService implements vscode.Disposable {
 				return undefined;
 			}
 			username = enteredUser.trim();
-			await config.update('weblogicUsername', username, vscode.ConfigurationTarget.Global);
+			await config.update(
+				'weblogicUsername',
+				username,
+				this.resolveConfigTarget('weblogicUsername')
+			);
 		}
 
 		const password = await vscode.window.showInputBox({
-			prompt: `WebLogic Admin password for "${username}" on "${domain.displayName}" (stored securely in VS Code SecretStorage)`,
+			title: `WebLogic Credentials — ${domain.displayName}`,
+			prompt: `Password for username "${username}" (${this.getEffectiveAdminUrl(domain)}). Run "Set WebLogic Credentials" to change username. Stored in VS Code SecretStorage.`,
 			password: true,
 			ignoreFocusOut: true,
 		});

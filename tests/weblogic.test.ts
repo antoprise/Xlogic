@@ -7,15 +7,22 @@ import {
 	buildStartWebLogicCommand,
 	buildStopWebLogicCommand,
 	buildWebLogicDeployerCommand,
+	escapeForStopWebLogicBatch,
+	extractPreviouslyDeployedVersion,
+	extractWebLogicErrorSummary,
 	isAlreadyDeployedError,
+	isWebLogicAuthError,
 	maskSensitiveArgs,
 	maskSensitiveLogLine,
 	parseListAppsOutput,
+	parseVersionedAppReference,
 	resolveWebLogicJar,
 } from '../src/core/weblogic/weblogicCommandBuilder';
 import {
+	buildWebLogicSecretKey,
 	discoverLocalWebLogicDomains,
 	inspectWebLogicDomain,
+	normalizeDomainId,
 	parseWebLogicConfigXml,
 	WebLogicDomainProfile,
 } from '../src/core/weblogic/weblogicDomainInspector';
@@ -223,19 +230,36 @@ describe('weblogicCommandBuilder', () => {
 		assert.equal(startDebug.env.USER_MEM_ARGS, '-Xms512m -Xmx1024m');
 
 		// 3. Stop -> credentials strictly in env, NEVER in args, cwd = domainHome
+		// On Windows, batch metacharacters (&^|<>()) are caret-escaped for stopWebLogic.cmd
 		const stopSpec = buildStopWebLogicCommand({
 			domain,
 			username: 'weblogic',
-			password: 'Secret&Pass^1!',
+			password: 'Secret&Pass^1!(a|b<c>d)',
+			baseEnv: { PASSWORD: 'stale', USERID: 'stale', ADMIN_URL: 't3://old:7001' },
 			platform: 'win32',
 			comSpec: 'C:\\Windows\\System32\\cmd.exe',
 		});
-		assert.equal(stopSpec.args.join(' ').includes('Secret&Pass^1!'), false);
+		assert.equal(stopSpec.args.join(' ').includes('Secret'), false);
 		assert.equal(stopSpec.args.join(' ').includes('weblogic'), false);
 		assert.equal(stopSpec.env.userID, 'weblogic');
-		assert.equal(stopSpec.env.password, 'Secret&Pass^1!');
+		assert.equal(
+			stopSpec.env.password,
+			escapeForStopWebLogicBatch('Secret&Pass^1!(a|b<c>d)')
+		);
+		assert.equal(stopSpec.env.password, 'Secret^&Pass^^1!^(a^|b^<c^>d^)');
+		assert.equal(stopSpec.env.PASSWORD, undefined);
+		assert.equal(stopSpec.env.USERID, undefined);
 		assert.equal(stopSpec.env.ADMIN_URL, 't3://127.0.0.1:7101');
 		assert.equal(stopSpec.cwd, domain.domainHome);
+
+		// Stop on POSIX keeps raw password (without trimming spaces)
+		const stopLinux = buildStopWebLogicCommand({
+			domain,
+			username: 'weblogic',
+			password: ' Secret&Pass^1! ',
+			platform: 'linux',
+		});
+		assert.equal(stopLinux.env.password, ' Secret&Pass^1! ');
 
 		// 4. weblogic.Deployer (-deploy, -redeploy, -undeploy, -listapps)
 		const deploySpec = buildWebLogicDeployerCommand({
@@ -248,6 +272,7 @@ describe('weblogicCommandBuilder', () => {
 			appName: 'PMS',
 			targetServer: 'DefaultServer',
 			archivePath: 'D:/mywork/PMS_20261116/deploy/PMS.ear',
+			nostage: true,
 			platform: 'win32',
 		});
 		assert.equal(deploySpec.executablePath, 'C:\\Program Files\\Java\\jdk1.8.0_281\\bin\\java.exe');
@@ -269,6 +294,7 @@ describe('weblogicCommandBuilder', () => {
 			'D:\\mywork\\PMS_20261116\\deploy\\PMS.ear',
 			'-targets',
 			'DefaultServer',
+			'-nostage',
 		]);
 
 		const listSpec = buildWebLogicDeployerCommand({
@@ -298,21 +324,161 @@ describe('weblogicCommandBuilder', () => {
 		assert.ok(maskedLog.includes('WLS_PW=******'));
 	});
 
-	it('parses weblogic.Deployer -listapps output cleanly', () => {
+	it('parses weblogic.Deployer -listapps output cleanly (including bracketed versions)', () => {
 		const sampleOut = [
 			'weblogic.Deployer invoked with options:  -adminurl t3://127.0.0.1:7101 -username weblogic -listapps',
 			' opss-rest',
 			' DMS Application#12.2.1.1.0',
+			' CFS [Version=20261105_v1]',
 			' PMS',
 			' PMS',
-			'Number of Applications Found : 3',
+			'Number of Applications Found : 4',
 		].join('\r\n');
 
 		assert.deepEqual(parseListAppsOutput(sampleOut), [
 			'opss-rest',
 			'DMS Application#12.2.1.1.0',
+			'CFS [Version=20261105_v1]',
 			'PMS',
 		]);
+	});
+
+	it('builds versioned -undeploy commands with -appversion when appVersion is provided', () => {
+		const versionedUndeploy = buildWebLogicDeployerCommand({
+			javaHome: 'C:\\Program Files\\Java\\jdk1.8.0_281',
+			weblogicJarPath: 'C:\\Oracle\\Middleware\\Oracle_Home\\wlserver\\server\\lib\\weblogic.jar',
+			adminUrl: 't3://127.0.0.1:7101',
+			username: 'weblogic',
+			password: 'MySecretPassword',
+			action: 'undeploy',
+			appName: 'CFS',
+			appVersion: '20261105_v1',
+			targetServer: 'DefaultServer',
+			platform: 'win32',
+		});
+		assert.deepEqual(versionedUndeploy.args.slice(-7), [
+			'-undeploy',
+			'-name',
+			'CFS',
+			'-appversion',
+			'20261105_v1',
+			'-targets',
+			'DefaultServer',
+		]);
+
+		const unversionedUndeploy = buildWebLogicDeployerCommand({
+			javaHome: 'C:\\Program Files\\Java\\jdk1.8.0_281',
+			weblogicJarPath: 'C:\\Oracle\\Middleware\\Oracle_Home\\wlserver\\server\\lib\\weblogic.jar',
+			adminUrl: 't3://127.0.0.1:7101',
+			username: 'weblogic',
+			password: 'MySecretPassword',
+			action: 'undeploy',
+			appName: 'CFS',
+			targetServer: 'DefaultServer',
+			platform: 'win32',
+		});
+		assert.equal(unversionedUndeploy.args.includes('-appversion'), false);
+		assert.deepEqual(unversionedUndeploy.args.slice(-5), [
+			'-undeploy',
+			'-name',
+			'CFS',
+			'-targets',
+			'DefaultServer',
+		]);
+	});
+
+	it('parses versioned app references and extracts previously deployed version from [Deployer:149082]', () => {
+		assert.deepEqual(parseVersionedAppReference('CFS#20261105_v1'), {
+			name: 'CFS',
+			appVersion: '20261105_v1',
+		});
+		assert.deepEqual(parseVersionedAppReference('CFS [Version=20261105_v1]'), {
+			name: 'CFS',
+			appVersion: '20261105_v1',
+		});
+		assert.deepEqual(parseVersionedAppReference('DMS Application#12.2.1.1.0'), {
+			name: 'DMS Application',
+			appVersion: '12.2.1.1.0',
+		});
+		assert.deepEqual(parseVersionedAppReference('PMS'), { name: 'PMS' });
+
+		const realErrorLog =
+			'[Deployer:149082]Cannot deploy application "CFS" without a version. The application was previously deployed with version "20261105_v1".';
+		assert.equal(extractPreviouslyDeployedVersion(realErrorLog), '20261105_v1');
+		assert.equal(
+			extractPreviouslyDeployedVersion(
+				'The application was previously deployed with version "1.2.3".'
+			),
+			'1.2.3'
+		);
+		assert.equal(
+			extractPreviouslyDeployedVersion(
+				'weblogic.management.DeploymentException: Application "CFS" already exists.'
+			),
+			undefined
+		);
+	});
+
+	it('normalizes domain IDs and SecretStorage keys consistently across Windows path variants', () => {
+		const k1 = buildWebLogicSecretKey(
+			'C:/Users/admin/AppData/Roaming/JDeveloper/system12.2.1.4/DefaultDomain/',
+			'win32'
+		);
+		const k2 = buildWebLogicSecretKey(
+			'c:\\Users\\ADMIN\\AppData\\Roaming\\JDeveloper\\system12.2.1.4\\DefaultDomain\\',
+			'win32'
+		);
+		const k3 = buildWebLogicSecretKey(
+			'C:\\Users\\admin\\AppData\\Roaming\\JDeveloper\\system12.2.1.4\\DefaultDomain',
+			'win32'
+		);
+		assert.equal(k1, k2);
+		assert.equal(k2, k3);
+		assert.equal(
+			normalizeDomainId('C:/Foo/Bar/', 'win32'),
+			normalizeDomainId('c:\\foo\\bar\\', 'win32')
+		);
+	});
+
+	it('strictly classifies WebLogic auth errors without false positives on [Deployer:149082] or JNDI errors', () => {
+		const authOutputs = [
+			'Authentication denied: Boot identity not valid.',
+			'Security:090304]Authentication Failed: User weblogic javax.security.auth.login.FailedLoginException: [Security:090302]Authentication Failed: User weblogic denied',
+			'User: weblogic, failed to be authenticated.',
+			'WLSTException: Error occurred while performing connect : Invalid username or password.',
+			'BEA-090304: Authentication Failed',
+			'User: admin is locked.',
+		];
+		for (const sample of authOutputs) {
+			assert.equal(isWebLogicAuthError(sample), true, `Expected auth error for: ${sample}`);
+		}
+
+		const nonAuthOutputs = [
+			'[Deployer:149082]Cannot deploy application "CFS" without a version. The application was previously deployed with version "20261105_v1".',
+			'javax.naming.NameNotFoundException: Unable to resolve "jdbc.CFSDS". Resolved "jdbc"',
+			'weblogic.Deployer: [Deployer:149003]Unable to access application source file',
+			'WLSTException: Error occurred while performing connect : Error getting the initial context. Connection refused.',
+			'java.net.ConnectException: Destination unreachable; nested exception is: Connection refused: connect',
+			'weblogic.management.DeploymentException: Application "CFS" already exists in domain.',
+			'',
+		];
+		for (const sample of nonAuthOutputs) {
+			assert.equal(
+				isWebLogicAuthError(sample),
+				false,
+				`Expected non-auth error for: ${sample}`
+			);
+		}
+
+		const multiLine = [
+			'weblogic.Deployer invoked with options: -adminurl t3://127.0.0.1:7101 -username weblogic',
+			'<Nov 28, 2026 8:32:46 PM ICT> <Info> <J2EE Deployment SPI> <BEA-260121> <Initiating deploy>',
+			'[Deployer:149082]Cannot deploy application "CFS" without a version. The application was previously deployed with version "20261105_v1".',
+		].join('\r\n');
+		assert.equal(
+			extractWebLogicErrorSummary(multiLine),
+			'[Deployer:149082]Cannot deploy application "CFS" without a version. The application was previously deployed with version "20261105_v1".'
+		);
 	});
 
 	it('detects already-deployed WebLogic errors for automatic -redeploy fallback', () => {

@@ -568,3 +568,39 @@ export function ensureGitInfoExclude(
 	fs.writeFileSync(excludePath, nextContent, 'utf8');
 	return { updated: true, excludePath };
 }
+
+const WS_GIT_EXCLUDE_START = '# >>> vscode-jdeveloper-workspace >>>';
+const WS_GIT_EXCLUDE_END = '# <<< vscode-jdeveloper-workspace <<<';
+
+/**
+ * Ensures root `.jdev-vscode/` (used for exploded Fast Dev deployments) is excluded
+ * in local `.git/info/exclude` without modifying the repository's tracked `.gitignore`.
+ */
+export function ensureWorkspaceRootGitExclude(
+	workspaceRootDir: string
+): { updated: boolean; excludePath?: string } {
+	const gitDir = path.join(workspaceRootDir, '.git');
+	if (!isExistingDirectory(gitDir)) {
+		return { updated: false };
+	}
+
+	const infoDir = path.join(gitDir, 'info');
+	const excludePath = path.join(infoDir, 'exclude');
+	const existingContent = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, 'utf8') : '';
+
+	const block = [WS_GIT_EXCLUDE_START, '.jdev-vscode/', WS_GIT_EXCLUDE_END].join('\n');
+	const blockRegex = new RegExp(
+		`${WS_GIT_EXCLUDE_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${WS_GIT_EXCLUDE_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\r?\\n?`,
+		'g'
+	);
+	const stripped = existingContent.replace(blockRegex, '').trimEnd();
+	const nextContent = stripped ? `${stripped}\n\n${block}\n` : `${block}\n`;
+
+	if (nextContent === existingContent) {
+		return { updated: false, excludePath };
+	}
+
+	fs.mkdirSync(infoDir, { recursive: true });
+	fs.writeFileSync(excludePath, nextContent, 'utf8');
+	return { updated: true, excludePath };
+}

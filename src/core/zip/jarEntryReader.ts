@@ -95,7 +95,11 @@ function readCentralDirectory(fd: number, fileSize: number): CentralDirEntry[] {
 	return entries;
 }
 
-function extractEntryText(fd: number, fileSize: number, entry: CentralDirEntry): string | undefined {
+function extractEntryBuffer(
+	fd: number,
+	fileSize: number,
+	entry: CentralDirEntry
+): Buffer | undefined {
 	if (entry.localHeaderOffset + 30 > fileSize) {
 		return undefined;
 	}
@@ -119,12 +123,74 @@ function extractEntryText(fd: number, fileSize: number, entry: CentralDirEntry):
 	}
 
 	if (entry.compressionMethod === 0) {
-		return rawBuf.toString('utf8');
+		return rawBuf;
 	}
 	if (entry.compressionMethod === 8) {
-		return zlib.inflateRawSync(rawBuf).toString('utf8');
+		return zlib.inflateRawSync(rawBuf);
 	}
 	return undefined;
+}
+
+function extractEntryText(fd: number, fileSize: number, entry: CentralDirEntry): string | undefined {
+	const buf = extractEntryBuffer(fd, fileSize, entry);
+	return buf ? buf.toString('utf8') : undefined;
+}
+
+/**
+ * Extracts all entries from a ZIP/JAR/WAR/EAR archive into `targetDir` using
+ * pure Node `fs` + `zlib`, rejecting Zip Slip path traversal entries.
+ */
+export function extractZipToDirectory(zipPath: string, targetDir: string): number {
+	const resolvedTarget = path.resolve(targetDir);
+	fs.mkdirSync(resolvedTarget, { recursive: true });
+
+	const fd = fs.openSync(zipPath, 'r');
+	let extractedCount = 0;
+	try {
+		const fileSize = fs.fstatSync(fd).size;
+		const entries = readCentralDirectory(fd, fileSize);
+		const targetPrefix =
+			process.platform === 'win32'
+				? `${resolvedTarget.toLowerCase()}${path.sep}`
+				: `${resolvedTarget}${path.sep}`;
+		const targetSelfKey =
+			process.platform === 'win32' ? resolvedTarget.toLowerCase() : resolvedTarget;
+
+		for (const entry of entries) {
+			const normalizedRel = entry.name.replace(/\\/g, '/').replace(/^\/+/, '');
+			if (normalizedRel.length === 0) {
+				continue;
+			}
+
+			const destPath = path.resolve(resolvedTarget, normalizedRel);
+			const destKey = process.platform === 'win32' ? destPath.toLowerCase() : destPath;
+			if (destKey !== targetSelfKey && !destKey.startsWith(targetPrefix)) {
+				throw new Error(
+					`Unsafe ZIP entry path rejected (Zip Slip guard): "${entry.name}"`
+				);
+			}
+
+			if (normalizedRel.endsWith('/')) {
+				fs.mkdirSync(destPath, { recursive: true });
+				continue;
+			}
+
+			const content = extractEntryBuffer(fd, fileSize, entry);
+			if (content === undefined) {
+				throw new Error(
+					`Unsupported compression method (${entry.compressionMethod}) or corrupt entry "${entry.name}" in "${zipPath}".`
+				);
+			}
+
+			fs.mkdirSync(path.dirname(destPath), { recursive: true });
+			fs.writeFileSync(destPath, content);
+			extractedCount++;
+		}
+	} finally {
+		fs.closeSync(fd);
+	}
+
+	return extractedCount;
 }
 
 export function readJarEntry(jarPath: string, entryName: string): string | undefined {

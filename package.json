@@ -243,6 +243,48 @@
         "title": "Package & Deploy to WebLogic",
         "category": "JDeveloper",
         "icon": "$(rocket)"
+      },
+      {
+        "command": "jdeveloper.runFileOnWebLogic",
+        "title": "Run on WebLogic",
+        "category": "JDeveloper",
+        "icon": "$(play)"
+      },
+      {
+        "command": "jdeveloper.runFileOnWebLogicNoCompile",
+        "title": "Run on WebLogic (No Compile)",
+        "category": "JDeveloper",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "jdeveloper.debugFileOnWebLogic",
+        "title": "Debug on WebLogic",
+        "category": "JDeveloper",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "jdeveloper.attachWebLogicDebugger",
+        "title": "Attach Java Debugger to WebLogic",
+        "category": "JDeveloper",
+        "icon": "$(debug-alt)"
+      },
+      {
+        "command": "jdeveloper.selectDefaultRunProfile",
+        "title": "Select Default Run Profile",
+        "category": "JDeveloper",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "jdeveloper.toggleLiveWebSync",
+        "title": "Toggle Live Web Sync",
+        "category": "JDeveloper",
+        "icon": "$(zap)"
+      },
+      {
+        "command": "jdeveloper.rebuildExplodedApp",
+        "title": "Rebuild & Redeploy Exploded App",
+        "category": "JDeveloper",
+        "icon": "$(refresh)"
       }
     ],
     "taskDefinitions": [
@@ -417,6 +459,11 @@
           "group": "1_lifecycle@4"
         },
         {
+          "command": "jdeveloper.attachWebLogicDebugger",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal)",
+          "group": "1_lifecycle@5"
+        },
+        {
           "command": "jdeveloper.openWebLogicConsole",
           "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.busy || viewItem == jdeveloper.weblogicServer.portInUse)",
           "group": "2_deploy@1"
@@ -481,6 +528,40 @@
           "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicQuickDeployItem",
           "group": "1_quick@2"
         }
+      ],
+      "explorer/context": [
+        {
+          "command": "jdeveloper.runFileOnWebLogic",
+          "when": "jdeveloper.hasWorkspace && resourceExtname =~ /^\\.(jsp|jspx|html|xhtml)$/i",
+          "group": "jdeveloper_run@1"
+        },
+        {
+          "command": "jdeveloper.runFileOnWebLogicNoCompile",
+          "when": "jdeveloper.hasWorkspace && resourceExtname =~ /^\\.(jsp|jspx|html|xhtml)$/i",
+          "group": "jdeveloper_run@2"
+        },
+        {
+          "command": "jdeveloper.debugFileOnWebLogic",
+          "when": "jdeveloper.hasWorkspace && resourceExtname =~ /^\\.(jsp|jspx|html|xhtml)$/i",
+          "group": "jdeveloper_run@3"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "jdeveloper.runFileOnWebLogic",
+          "when": "jdeveloper.hasWorkspace && resourceExtname =~ /^\\.(jsp|jspx|html|xhtml)$/i",
+          "group": "jdeveloper_run@1"
+        },
+        {
+          "command": "jdeveloper.runFileOnWebLogicNoCompile",
+          "when": "jdeveloper.hasWorkspace && resourceExtname =~ /^\\.(jsp|jspx|html|xhtml)$/i",
+          "group": "jdeveloper_run@2"
+        },
+        {
+          "command": "jdeveloper.debugFileOnWebLogic",
+          "when": "jdeveloper.hasWorkspace && resourceExtname =~ /^\\.(jsp|jspx|html|xhtml)$/i",
+          "group": "jdeveloper_run@3"
+        }
       ]
     },
     "configuration": {
@@ -520,6 +601,16 @@
           "type": "number",
           "default": 8453,
           "description": "JDWP remote debug port used when starting WebLogic Server in Debug Mode."
+        },
+        "jdeveloper.fastDevMode": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use exploded -nostage deployments under .jdev-vscode/exploded/ for near-instant Run/Debug iterations and Live Web Sync."
+        },
+        "jdeveloper.liveWebSync": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically sync saved JSP, HTML, JS, CSS, and static web assets to the active exploded WebLogic deployment on save."
         }
       }
     }

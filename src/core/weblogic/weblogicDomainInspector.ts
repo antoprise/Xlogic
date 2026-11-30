@@ -105,9 +105,21 @@ function normalizeConnectHost(listenAddress?: string): string {
 	return trimmed;
 }
 
-function normalizeDomainId(domainHome: string, platform: NodeJS.Platform): string {
+export const WEBLOGIC_SECRET_KEY_PREFIX = 'jdeveloper.weblogic.password.';
+
+export function normalizeDomainId(
+	domainHome: string,
+	platform: NodeJS.Platform = process.platform
+): string {
 	const normalized = normalizeCliPath(domainHome, platform);
 	return platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+export function buildWebLogicSecretKey(
+	domainHome: string,
+	platform: NodeJS.Platform = process.platform
+): string {
+	return `${WEBLOGIC_SECRET_KEY_PREFIX}${normalizeDomainId(domainHome, platform)}`;
 }
 
 function isDirectory(targetPath: string): boolean {

@@ -22,7 +22,9 @@ import { ApplicationDiscoveryService } from './services/applicationDiscoveryServ
 import { BuildService } from './services/buildService';
 import { DeploymentService } from './services/deploymentService';
 import { JavaProjectAdapterService } from './services/javaProjectAdapterService';
+import { LiveWebSyncService } from './services/liveWebSyncService';
 import { OracleCliLock } from './services/oracleCliSupport';
+import { RunDebugService } from './services/runDebugService';
 import { WebLogicServerService } from './services/weblogicServerService';
 
 const COMPANION_EXTENSION_IDS = [
@@ -78,7 +80,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	const outputChannel = vscode.window.createOutputChannel('JDeveloper Tools');
 	context.subscriptions.push(outputChannel);
 
-	log(outputChannel, 'Activating JDeveloper Tools (Phase 5: WebLogic Server Integration).');
+	log(outputChannel, 'Activating JDeveloper Tools (Phase 6.5: Fast Dev Mode & Live Web Sync).');
 	logCompanionExtensions(outputChannel);
 
 	const discoveryService = new ApplicationDiscoveryService(outputChannel);
@@ -91,6 +93,16 @@ export function activate(context: vscode.ExtensionContext): void {
 		context.secrets,
 		discoveryService,
 		deploymentService
+	);
+	const liveWebSyncService = new LiveWebSyncService(outputChannel);
+	const runDebugService = new RunDebugService(
+		outputChannel,
+		context.workspaceState,
+		discoveryService,
+		buildService,
+		deploymentService,
+		weblogicService,
+		liveWebSyncService
 	);
 
 	const applicationsProvider = new ApplicationsTreeDataProvider(discoveryService);
@@ -417,6 +429,59 @@ export function activate(context: vscode.ExtensionContext): void {
 		}
 	);
 
+	const runFileOnWebLogicDisposable = vscode.commands.registerCommand(
+		'jdeveloper.runFileOnWebLogic',
+		async (fileUri?: vscode.Uri) => {
+			await runDebugService.runOnWebLogic(fileUri, { debugMode: false, noCompile: false });
+			serversProvider.refresh();
+		}
+	);
+
+	const runFileOnWebLogicNoCompileDisposable = vscode.commands.registerCommand(
+		'jdeveloper.runFileOnWebLogicNoCompile',
+		async (fileUri?: vscode.Uri) => {
+			await runDebugService.runOnWebLogic(fileUri, { debugMode: false, noCompile: true });
+			serversProvider.refresh();
+		}
+	);
+
+	const debugFileOnWebLogicDisposable = vscode.commands.registerCommand(
+		'jdeveloper.debugFileOnWebLogic',
+		async (fileUri?: vscode.Uri) => {
+			await runDebugService.runOnWebLogic(fileUri, { debugMode: true, noCompile: false });
+			serversProvider.refresh();
+		}
+	);
+
+	const attachWebLogicDebuggerDisposable = vscode.commands.registerCommand(
+		'jdeveloper.attachWebLogicDebugger',
+		async (target?: CommandTargetArg) => {
+			await runDebugService.attachDebugger(target?.domain);
+		}
+	);
+
+	const selectDefaultRunProfileDisposable = vscode.commands.registerCommand(
+		'jdeveloper.selectDefaultRunProfile',
+		async (fileUri?: vscode.Uri) => {
+			await runDebugService.selectDefaultRunProfile(fileUri);
+		}
+	);
+
+	const toggleLiveWebSyncDisposable = vscode.commands.registerCommand(
+		'jdeveloper.toggleLiveWebSync',
+		async () => {
+			await liveWebSyncService.toggleLiveWebSync();
+		}
+	);
+
+	const rebuildExplodedAppDisposable = vscode.commands.registerCommand(
+		'jdeveloper.rebuildExplodedApp',
+		async (fileUri?: vscode.Uri) => {
+			await runDebugService.rebuildExplodedApp(fileUri);
+			serversProvider.refresh();
+		}
+	);
+
 	const importApplicationDisposable = vscode.commands.registerCommand(
 		'jdeveloper.importApplication',
 		async () => {
@@ -523,6 +588,14 @@ export function activate(context: vscode.ExtensionContext): void {
 		redeployWebLogicAppDisposable,
 		undeployWebLogicAppDisposable,
 		packageAndDeployToWebLogicDisposable,
+		runFileOnWebLogicDisposable,
+		runFileOnWebLogicNoCompileDisposable,
+		debugFileOnWebLogicDisposable,
+		attachWebLogicDebuggerDisposable,
+		selectDefaultRunProfileDisposable,
+		toggleLiveWebSyncDisposable,
+		rebuildExplodedAppDisposable,
+		liveWebSyncService,
 		importApplicationDisposable
 	);
 

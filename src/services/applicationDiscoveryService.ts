@@ -51,6 +51,11 @@ export class ApplicationDiscoveryService implements vscode.Disposable {
 
 		loaded.sort((a, b) => a.name.localeCompare(b.name));
 		this.workspaces = loaded;
+		void vscode.commands.executeCommand(
+			'setContext',
+			'jdeveloper.hasWorkspace',
+			loaded.length > 0
+		);
 		logLine(
 			this.outputChannel,
 			`Discovery complete: ${loaded.length} JDeveloper application(s) loaded.`
@@ -77,6 +82,11 @@ export class ApplicationDiscoveryService implements vscode.Disposable {
 		remaining.push(workspace);
 		remaining.sort((a, b) => a.name.localeCompare(b.name));
 		this.workspaces = remaining;
+		void vscode.commands.executeCommand(
+			'setContext',
+			'jdeveloper.hasWorkspace',
+			remaining.length > 0
+		);
 
 		this.logWorkspaceSummary('Imported', workspace);
 		this._onDidChange.fire();
