@@ -24,6 +24,10 @@ import {
 	readCurrentDomainApps,
 	WebLogicDomainProfile,
 } from '../core/weblogic/weblogicDomainInspector';
+import {
+	WebLogicRestAppInfo,
+	WebLogicRestClient,
+} from '../core/weblogic/weblogicRestClient';
 import { killProcessTree, validateJava8Home } from './oracleCliSupport';
 import {
 	WebLogicCredentials,
@@ -45,6 +49,8 @@ export class WebLogicDeployerService implements vscode.Disposable {
 	readonly onDidChange = this._onDidChange.event;
 
 	private readonly liveAppsByDomain = new Map<string, string[]>();
+	private readonly liveAppDetailsByDomain = new Map<string, WebLogicRestAppInfo[]>();
+	private readonly liveAppsUpdatedAt = new Map<string, number>();
 
 	constructor(
 		private readonly jdevOutputChannel: vscode.OutputChannel,
@@ -56,18 +62,65 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		return this.liveAppsByDomain.get(domainId);
 	}
 
+	getLiveDeployedAppDetails(domainId: string): readonly WebLogicRestAppInfo[] | undefined {
+		return this.liveAppDetailsByDomain.get(domainId);
+	}
+
 	clearLiveApps(domainId: string): void {
 		this.liveAppsByDomain.delete(domainId);
+		this.liveAppDetailsByDomain.delete(domainId);
+		this.liveAppsUpdatedAt.delete(domainId);
+	}
+
+	private isRestApiEnabled(): boolean {
+		return vscode.workspace
+			.getConfiguration('jdeveloper')
+			.get<boolean>('useWebLogicRestApi', true);
+	}
+
+	private createRestClient(
+		adminUrl: string,
+		creds: WebLogicCredentials
+	): WebLogicRestClient {
+		return new WebLogicRestClient({
+			adminUrl,
+			username: creds.username,
+			password: creds.password,
+		});
+	}
+
+	async refreshLiveAppsSilentIfStored(domain: WebLogicDomainProfile): Promise<void> {
+		const creds = await this.credentialsService.getStoredCredentials(domain);
+		if (!creds) {
+			return;
+		}
+		await this.listDeployedApps(domain, true, creds, true);
+	}
+
+	private syncAfterMutation(target: WebLogicDomainProfile, creds: WebLogicCredentials): void {
+		target.apps = readCurrentDomainApps(target.configXmlPath);
+		this.liveAppsUpdatedAt.delete(target.id);
+		this._onDidChange.fire();
+		void this.listDeployedApps(target, true, creds, true);
 	}
 
 	async listDeployedApps(
 		domain?: WebLogicDomainProfile,
 		silent = false,
-		explicitCreds?: WebLogicCredentials
+		explicitCreds?: WebLogicCredentials,
+		forceRefresh = !silent
 	): Promise<string[]> {
 		const target = await this.lifecycleService.resolveDomain(domain, !silent);
 		if (!target) {
 			return [];
+		}
+
+		if (!forceRefresh) {
+			const cachedAt = this.liveAppsUpdatedAt.get(target.id) ?? 0;
+			const cached = this.liveAppsByDomain.get(target.id);
+			if (cached && Date.now() - cachedAt < 2500) {
+				return [...cached];
+			}
 		}
 
 		await this.lifecycleService.probeAllDomainPorts();
@@ -89,6 +142,46 @@ export class WebLogicDeployerService implements vscode.Disposable {
 				: await this.credentialsService.resolveCredentials(target, adminUrl, false));
 		if (!creds) {
 			return [];
+		}
+
+		if (this.isRestApiEnabled()) {
+			const restRes = await this.createRestClient(adminUrl, creds).listAppDeployments();
+			if (restRes.ok && restRes.data) {
+				const formattedNames = restRes.data.map((app) =>
+					app.appVersion ? `${app.name}#${app.appVersion}` : app.name
+				);
+				target.apps = readCurrentDomainApps(target.configXmlPath);
+				this.liveAppDetailsByDomain.set(target.id, restRes.data);
+				this.liveAppsByDomain.set(target.id, formattedNames);
+				this.liveAppsUpdatedAt.set(target.id, Date.now());
+				this._onDidChange.fire();
+				if (!silent) {
+					logLine(
+						this.jdevOutputChannel,
+						`[WebLogic] (REST) Listed ${formattedNames.length} deployed application(s) on ${target.adminServerName}.`
+					);
+				}
+				return formattedNames;
+			}
+			if (restRes.isAuthError) {
+				if (!silent) {
+					await this.notifyWebLogicFailure({
+						operationLabel: 'Listing deployed applications',
+						domain: target,
+						username: creds.username,
+						adminUrl,
+						exitCode: 1,
+						combinedOutput: `Authentication failed (HTTP 401): ${restRes.message ?? ''}`,
+						outputChannel: this.jdevOutputChannel,
+					});
+				} else {
+					logLine(
+						this.jdevOutputChannel,
+						`[WARN] [WebLogic] Background REST listapps failed authentication for "${creds.username}" on "${target.displayName}" (${adminUrl}).`
+					);
+				}
+				return [];
+			}
 		}
 
 		const prereqs = await this.resolveDeployerPrereqs(silent);
@@ -115,7 +208,10 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		const result = await this.runDeployerProcess(spec, !silent, silent);
 		if (result.exitCode === 0) {
 			const apps = parseListAppsOutput(result.stdout);
+			target.apps = readCurrentDomainApps(target.configXmlPath);
+			this.liveAppDetailsByDomain.delete(target.id);
 			this.liveAppsByDomain.set(target.id, apps);
+			this.liveAppsUpdatedAt.set(target.id, Date.now());
 			this._onDidChange.fire();
 			if (!silent) {
 				logLine(
@@ -143,6 +239,119 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			);
 		}
 		return [];
+	}
+
+	private pruneLiveAppCaches(
+		domain: WebLogicDomainProfile,
+		targetName: string,
+		targetVersion: string | undefined,
+		allVersions: boolean
+	): void {
+		const matchesRemoved = (name: string, ver?: string): boolean => {
+			if (name.toLowerCase() !== targetName.toLowerCase()) {
+				return false;
+			}
+			if (!allVersions && targetVersion && ver) {
+				return ver.toLowerCase() === targetVersion.toLowerCase();
+			}
+			return true;
+		};
+		const current = this.liveAppsByDomain.get(domain.id);
+		if (current) {
+			this.liveAppsByDomain.set(
+				domain.id,
+				current.filter((entry) => {
+					const ref = parseVersionedAppReference(entry);
+					return !matchesRemoved(ref.name, ref.appVersion);
+				})
+			);
+		}
+		const details = this.liveAppDetailsByDomain.get(domain.id);
+		if (details) {
+			this.liveAppDetailsByDomain.set(
+				domain.id,
+				details.filter((d) => !matchesRemoved(d.name, d.appVersion))
+			);
+		}
+		domain.apps = readCurrentDomainApps(domain.configXmlPath);
+		this.liveAppsUpdatedAt.delete(domain.id);
+		this._onDidChange.fire();
+	}
+
+	private async runDeployOrRedeployWithRestFallback(options: {
+		target: WebLogicDomainProfile;
+		adminUrl: string;
+		creds: WebLogicCredentials;
+		action: 'deploy' | 'redeploy';
+		appName: string;
+		sourcePath?: string;
+		nostage: boolean;
+		prereqs: { javaHome: string; weblogicJarPath: string };
+		logLabel: string;
+	}): Promise<{
+		exitCode: number | null;
+		stdout: string;
+		combinedOutput: string;
+		cancelled: boolean;
+		spawnError?: string;
+	}> {
+		if (this.isRestApiEnabled()) {
+			const client = this.createRestClient(options.adminUrl, options.creds);
+			this.jdevOutputChannel.show(true);
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] (REST) ${options.action === 'redeploy' ? 'Redeploying' : 'Deploying'} "${options.appName}"${options.sourcePath ? ` (${options.sourcePath})` : ''} to ${options.target.adminServerName}...`
+			);
+			const restRes =
+				options.action === 'redeploy'
+					? await client.redeployApp(options.appName, options.target.adminServerName)
+					: await client.deployApp(
+							options.appName,
+							options.sourcePath ?? '',
+							options.target.adminServerName,
+							options.nostage
+						);
+			if (restRes.ok) {
+				return { exitCode: 0, stdout: '', combinedOutput: '', cancelled: false };
+			}
+			if (restRes.isAuthError) {
+				return {
+					exitCode: 1,
+					stdout: '',
+					combinedOutput: `Authentication failed (HTTP 401): ${restRes.message ?? ''}`,
+					cancelled: false,
+				};
+			}
+			if (!restRes.fallbackToCli) {
+				const errText = restRes.message ?? 'WebLogic REST deployment failed.';
+				logLine(this.jdevOutputChannel, `[WARN] [WebLogic] (REST) ${errText}`);
+				return { exitCode: 1, stdout: '', combinedOutput: errText, cancelled: false };
+			}
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] (REST) ${options.action} unavailable (${restRes.message ?? 'fallback'}); falling back to weblogic.Deployer CLI...`
+			);
+		}
+
+		const spec = buildWebLogicDeployerCommand({
+			javaHome: options.prereqs.javaHome,
+			weblogicJarPath: options.prereqs.weblogicJarPath,
+			adminUrl: options.adminUrl,
+			username: options.creds.username,
+			password: options.creds.password,
+			action: options.action,
+			appName: options.appName,
+			targetServer: options.target.adminServerName,
+			archivePath: options.action === 'deploy' ? options.sourcePath : undefined,
+			nostage: options.action === 'deploy' && options.nostage,
+			verbose: true,
+		});
+
+		this.jdevOutputChannel.show(true);
+		logLine(this.jdevOutputChannel, options.logLabel);
+		logLine(this.jdevOutputChannel, `Executable: ${spec.executablePath}`);
+		logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
+		return this.runDeployerProcess(spec, true, false);
 	}
 
 	async deployArchiveToWebLogic(options: {
@@ -242,30 +451,18 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			domainHome: target.domainHome,
 		});
 
-		const runAction = async (action: 'deploy' | 'redeploy') => {
-			const spec = buildWebLogicDeployerCommand({
-				javaHome: prereqs.javaHome,
-				weblogicJarPath: prereqs.weblogicJarPath,
+		const runAction = async (action: 'deploy' | 'redeploy') =>
+			this.runDeployOrRedeployWithRestFallback({
+				target,
 				adminUrl,
-				username: creds.username,
-				password: creds.password,
+				creds,
 				action,
 				appName,
-				targetServer: target.adminServerName,
-				archivePath,
-				verbose: true,
+				sourcePath: archivePath,
+				nostage: false,
+				prereqs,
+				logLabel: `[WebLogic] ${action === 'redeploy' ? 'Redeploying' : 'Deploying'} ${archivePath} as "${appName}" to ${target.adminServerName} (${adminUrl})...`,
 			});
-
-			this.jdevOutputChannel.show(true);
-			logLine(
-				this.jdevOutputChannel,
-				`[WebLogic] ${action === 'redeploy' ? 'Redeploying' : 'Deploying'} ${archivePath} as "${appName}" to ${target.adminServerName} (${adminUrl})...`
-			);
-			logLine(this.jdevOutputChannel, `Executable: ${spec.executablePath}`);
-			logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
-
-			return this.runDeployerProcess(spec, true, false);
-		};
 
 		const startTime = Date.now();
 		let activeAction: 'deploy' | 'redeploy';
@@ -351,7 +548,7 @@ export class WebLogicDeployerService implements vscode.Disposable {
 				this.jdevOutputChannel,
 				`[WebLogic] ${verb} "${appName}" to ${target.adminServerName} in ${elapsedSec}s.`
 			);
-			void this.listDeployedApps(target, true);
+			this.syncAfterMutation(target, creds);
 			if (!options.suppressSuccessNotification) {
 				void vscode.window
 					.showInformationMessage(
@@ -411,25 +608,18 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			return false;
 		}
 
-		const spec = buildWebLogicDeployerCommand({
-			javaHome: prereqs.javaHome,
-			weblogicJarPath: prereqs.weblogicJarPath,
+		const result = await this.runDeployOrRedeployWithRestFallback({
+			target,
 			adminUrl,
-			username: creds.username,
-			password: creds.password,
+			creds,
 			action: 'redeploy',
 			appName,
-			targetServer: target.adminServerName,
-			verbose: true,
+			nostage: false,
+			prereqs,
+			logLabel: `[WebLogic] Redeploying "${appName}" on ${target.adminServerName} (${adminUrl})...`,
 		});
-
-		this.jdevOutputChannel.show(true);
-		logLine(this.jdevOutputChannel, `Starting WebLogic ${spec.label}`);
-		logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
-
-		const result = await this.runDeployerProcess(spec, true, false);
 		if (result.exitCode === 0) {
-			void this.listDeployedApps(target, true);
+			this.syncAfterMutation(target, creds);
 			vscode.window.showInformationMessage(
 				`Redeployed "${appName}" on "${target.adminServerName}".`
 			);
@@ -485,6 +675,54 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			return false;
 		}
 
+		if (this.isRestApiEnabled()) {
+			this.jdevOutputChannel.show(true);
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] (REST) Undeploying "${displayApp}" from ${target.adminServerName}...`
+			);
+			const restRes = await this.createRestClient(adminUrl, creds).undeployApp(
+				ref.name,
+				ref.appVersion
+			);
+			if (restRes.ok) {
+				this.pruneLiveAppCaches(target, ref.name, ref.appVersion, false);
+				this.syncAfterMutation(target, creds);
+				vscode.window.showInformationMessage(
+					`Undeployed "${displayApp}" from "${target.adminServerName}".`
+				);
+				return true;
+			}
+			if (restRes.isAuthError) {
+				await this.notifyWebLogicFailure({
+					operationLabel: `Undeploy "${displayApp}"`,
+					domain: target,
+					username: creds.username,
+					adminUrl,
+					exitCode: 1,
+					combinedOutput: `Authentication failed (HTTP 401): ${restRes.message ?? ''}`,
+					outputChannel: this.jdevOutputChannel,
+				});
+				return false;
+			}
+			if (!restRes.fallbackToCli) {
+				await this.notifyWebLogicFailure({
+					operationLabel: `Undeploy "${displayApp}"`,
+					domain: target,
+					username: creds.username,
+					adminUrl,
+					exitCode: 1,
+					combinedOutput: restRes.message ?? 'WebLogic REST undeploy failed.',
+					outputChannel: this.jdevOutputChannel,
+				});
+				return false;
+			}
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] (REST) Undeploy unavailable (${restRes.message ?? 'fallback'}); falling back to weblogic.Deployer CLI...`
+			);
+		}
+
 		const spec = buildWebLogicDeployerCommand({
 			javaHome: prereqs.javaHome,
 			weblogicJarPath: prereqs.weblogicJarPath,
@@ -504,7 +742,8 @@ export class WebLogicDeployerService implements vscode.Disposable {
 
 		const result = await this.runDeployerProcess(spec, true, false);
 		if (result.exitCode === 0) {
-			void this.listDeployedApps(target, true);
+			this.pruneLiveAppCaches(target, ref.name, ref.appVersion, false);
+			this.syncAfterMutation(target, creds);
 			vscode.window.showInformationMessage(
 				`Undeployed "${displayApp}" from "${target.adminServerName}".`
 			);
@@ -546,6 +785,35 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		const targetName = parsed.name;
 		const targetVersion = appVersion?.trim() || parsed.appVersion;
 		const adminUrl = this.lifecycleService.getEffectiveAdminUrl(domain);
+		const initialAllVersions = options?.allVersions === true;
+
+		if (this.isRestApiEnabled() && !initialAllVersions) {
+			const versionNote = targetVersion ? ` (version "${targetVersion}")` : '';
+			this.jdevOutputChannel.show(true);
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] (REST) Undeploying "${targetName}"${versionNote} from ${domain.adminServerName}...`
+			);
+			const restRes = await this.createRestClient(adminUrl, creds).undeployApp(
+				targetName,
+				targetVersion
+			);
+			if (restRes.ok) {
+				this.pruneLiveAppCaches(domain, targetName, targetVersion, false);
+				return true;
+			}
+			if (restRes.isAuthError) {
+				logLine(
+					this.jdevOutputChannel,
+					`[WARN] [WebLogic] (REST) Undeploy of "${targetName}" failed authentication.`
+				);
+				return false;
+			}
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] (REST) Undeploy unavailable (${restRes.message ?? 'fallback'}); falling back to weblogic.Deployer CLI...`
+			);
+		}
 
 		const runUndeployAttempt = async (
 			targetServer: string | undefined,
@@ -580,7 +848,6 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			return this.runDeployerProcess(spec, true, false);
 		};
 
-		const initialAllVersions = options?.allVersions === true;
 		let result = await runUndeployAttempt(domain.adminServerName, initialAllVersions);
 
 		if (
@@ -601,23 +868,7 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		}
 
 		if (result.exitCode === 0) {
-			const current = this.liveAppsByDomain.get(domain.id);
-			if (current) {
-				this.liveAppsByDomain.set(
-					domain.id,
-					current.filter((entry) => {
-						const ref = parseVersionedAppReference(entry);
-						if (ref.name.toLowerCase() !== targetName.toLowerCase()) {
-							return true;
-						}
-						if (!initialAllVersions && targetVersion && ref.appVersion) {
-							return ref.appVersion.toLowerCase() !== targetVersion.toLowerCase();
-						}
-						return false;
-					})
-				);
-				this._onDidChange.fire();
-			}
+			this.pruneLiveAppCaches(domain, targetName, targetVersion, initialAllVersions);
 			return true;
 		}
 
@@ -794,29 +1045,18 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			);
 		}
 
-		const runExplodedAction = async (action: 'deploy' | 'redeploy') => {
-			const spec = buildWebLogicDeployerCommand({
-				javaHome: prereqs.javaHome,
-				weblogicJarPath: prereqs.weblogicJarPath,
+		const runExplodedAction = async (action: 'deploy' | 'redeploy') =>
+			this.runDeployOrRedeployWithRestFallback({
+				target,
 				adminUrl,
-				username: creds.username,
-				password: creds.password,
+				creds,
 				action,
 				appName,
-				targetServer: target.adminServerName,
-				archivePath: action === 'deploy' ? options.explodedDir : undefined,
+				sourcePath: options.explodedDir,
 				nostage: action === 'deploy',
-				verbose: true,
+				prereqs,
+				logLabel: `[WebLogic] ${action === 'redeploy' ? 'Fast Redeploying' : 'Deploying Exploded (-nostage)'} ${options.explodedDir} as "${appName}" to ${target.adminServerName} (${adminUrl})...`,
 			});
-
-			this.jdevOutputChannel.show(true);
-			logLine(
-				this.jdevOutputChannel,
-				`[WebLogic] ${action === 'redeploy' ? 'Fast Redeploying' : 'Deploying Exploded (-nostage)'} ${options.explodedDir} as "${appName}" to ${target.adminServerName} (${adminUrl})...`
-			);
-			logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
-			return this.runDeployerProcess(spec, true, false);
-		};
 
 		const startTime = Date.now();
 		let activeAction: 'deploy' | 'redeploy' = effectiveForceCleanDeploy ? 'deploy' : 'redeploy';
@@ -916,7 +1156,7 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			this.jdevOutputChannel,
 			`[WebLogic] Exploded "${appName}" ready (-nostage) on ${target.adminServerName} in ${elapsedSec}s.`
 		);
-		void this.listDeployedApps(target, true);
+		this.syncAfterMutation(target, creds);
 
 		if (!options.suppressSuccessNotification) {
 			void vscode.window

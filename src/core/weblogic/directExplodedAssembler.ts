@@ -9,13 +9,16 @@ import {
 import {
 	DEFAULT_JDT_BIN_DIR,
 	resolvePreferredClassOutputDir,
+	runWithConcurrency,
 	syncClassOutputDirectory,
+	syncClassOutputDirectoryAsync,
 } from './classSyncHelper';
 import {
 	ExplodedClassModuleMapping,
 	ExplodedDeploymentMetadata,
 	ExplodedWebModuleMapping,
 	syncDirectoryChangedFiles,
+	syncDirectoryChangedFilesAsync,
 	writeExplodedMetadata,
 } from './explodedDeployBuilder';
 import {
@@ -216,6 +219,62 @@ function diffCopyJarFiles(
 		}
 		copied++;
 	}
+	return { copied, skipped };
+}
+
+async function diffCopyJarFilesAsync(
+	jarPaths: readonly string[],
+	destLibDir: string,
+	concurrency = 4
+): Promise<{ copied: number; skipped: number }> {
+	let copied = 0;
+	let skipped = 0;
+	if (jarPaths.length === 0) {
+		return { copied, skipped };
+	}
+
+	fs.mkdirSync(destLibDir, { recursive: true });
+	await runWithConcurrency(jarPaths, concurrency, async (srcJar) => {
+		const destJar = path.join(destLibDir, path.basename(srcJar));
+		let same = false;
+		let matchedByContent = false;
+		let srcStat: fs.Stats | undefined;
+		if (fs.existsSync(destJar)) {
+			try {
+				srcStat = await fs.promises.stat(srcJar);
+				const d = await fs.promises.stat(destJar);
+				if (srcStat.size === d.size) {
+					if (Math.abs(srcStat.mtimeMs - d.mtimeMs) <= JAR_MTIME_TOLERANCE_MS) {
+						same = true;
+					} else if (filesHaveIdenticalBytes(srcJar, destJar)) {
+						same = true;
+						matchedByContent = true;
+					}
+				}
+			} catch {
+				same = false;
+			}
+		}
+		if (same) {
+			if (matchedByContent && srcStat) {
+				try {
+					await fs.promises.utimes(destJar, srcStat.atime, srcStat.mtime);
+				} catch {
+					// Ignore utimes error if locked by WebLogic
+				}
+			}
+			skipped++;
+			return;
+		}
+		await fs.promises.copyFile(srcJar, destJar);
+		try {
+			const finalStat = srcStat ?? (await fs.promises.stat(srcJar));
+			await fs.promises.utimes(destJar, finalStat.atime, finalStat.mtime);
+		} catch {
+			// Ignore utimes error
+		}
+		copied++;
+	});
 	return { copied, skipped };
 }
 
@@ -601,6 +660,265 @@ export function assembleDirectExplodedDeployment(
 			copiedJars += jarStats.copied;
 			skippedJars += jarStats.skipped;
 
+			webModules.push({
+				projectName: ownerProject.name,
+				warModuleName: modFileName,
+				sourceWebRootDir: webRoot,
+				explodedWarDir: resolvedExploded,
+				contextRoot,
+			});
+		}
+	}
+
+	const now = Date.now();
+	const metadata: ExplodedDeploymentMetadata = {
+		version: 1,
+		workspaceFilePath: path.resolve(request.workspace.filePath),
+		profileName: request.profile.name,
+		profileScope: request.profile.scope,
+		appName: request.profile.enterpriseAppName || request.profile.name,
+		explodedDir: resolvedExploded,
+		sourceArchivePath: request.workspace.filePath,
+		assemblyMode: 'direct',
+		fastSwapEnabled: enableFastSwap,
+		createdAt: now,
+		lastWebSyncAt: now,
+		lastJavaSyncAt: now,
+		webModules,
+		classModules,
+	};
+	if (request.domainId) {
+		metadata.domainId = request.domainId;
+	}
+
+	writeExplodedMetadata(metadata);
+	ensureWorkspaceRootGitExclude(request.workspace.rootDir);
+
+	return {
+		metadata,
+		copiedWebFiles,
+		copiedClassFiles,
+		removedClassFiles,
+		copiedJars,
+		skippedJars,
+		classErrors,
+	};
+}
+
+/**
+ * Bounded-concurrency async variant of `assembleDirectExplodedDeployment`
+ * (parallelizes independent EAR modules, 16-way web/class copy, and 4-way JAR copy).
+ */
+export async function assembleDirectExplodedDeploymentAsync(
+	request: DirectExplodedAssemblyRequest
+): Promise<DirectExplodedAssemblyResult> {
+	const resolvedExploded = path.resolve(request.explodedDir);
+	const preferJdt = request.preferJdtClasses !== false;
+	const enableFastSwap = request.enableFastSwap === true;
+	fs.mkdirSync(resolvedExploded, { recursive: true });
+
+	const webModules: ExplodedWebModuleMapping[] = [];
+	const classModules: ExplodedClassModuleMapping[] = [];
+	let copiedWebFiles = 0;
+	let copiedClassFiles = 0;
+	let removedClassFiles = 0;
+	let copiedJars = 0;
+	let skippedJars = 0;
+	const classErrors: string[] = [];
+
+	const syncModuleClassesAsync = async (
+		proj: JDeveloperProject,
+		moduleName: string,
+		destClassesDir: string,
+		isEjbModule: boolean
+	): Promise<ExplodedClassModuleMapping> => {
+		const resolved = resolvePreferredClassOutputDir(proj, preferJdt);
+		const fallbackClasses = path.resolve(proj.rootDir, proj.outputPath ?? 'classes');
+		const sourceClassesDir = resolved ? resolved.dir : fallbackClasses;
+		if (resolved) {
+			const res = await syncClassOutputDirectoryAsync(resolved.dir, destClassesDir, {
+				isEjbModule,
+				pruneStale: true,
+			});
+			copiedClassFiles += res.copiedFiles.length;
+			removedClassFiles += res.removedFiles.length;
+			classErrors.push(...res.errors);
+		}
+		return {
+			projectName: proj.name,
+			moduleName,
+			sourceClassesDir,
+			jdtBinDir: path.resolve(proj.rootDir, DEFAULT_JDT_BIN_DIR),
+			explodedClassesDir: destClassesDir,
+			isEjbModule,
+		};
+	};
+
+	if (request.profile.profileType === 'ear') {
+		const deps = resolveEarDependencies(request.workspace, request.profile);
+		const ejbUris: string[] = [];
+		const webXmlMods: Array<{ webUri: string; contextRoot?: string }> = [];
+		const earLevelJars: string[] = [];
+
+		const depResults = await Promise.all(
+			deps.map(async (dep) => {
+				const modFileName = getModuleArchiveFileName(dep.profile);
+				if (dep.profile.profileType === 'ejb') {
+					const ejbDir = path.join(resolvedExploded, modFileName);
+					fs.mkdirSync(ejbDir, { recursive: true });
+					const clsMod = await syncModuleClassesAsync(dep.project, modFileName, ejbDir, true);
+					writeFileIfChanged(
+						path.join(ejbDir, 'META-INF', 'MANIFEST.MF'),
+						'Manifest-Version: 1.0\r\n'
+					);
+					const jarsRes = collectProjectDeployedJars(request.workspace, dep.project, false);
+					return {
+						kind: 'ejb' as const,
+						modFileName,
+						clsMod,
+						earJars: jarsRes.jars,
+					};
+				}
+				if (dep.profile.profileType === 'war') {
+					const rawCtx =
+						dep.profile.contextRoot ?? dep.project.webContextRoot ?? dep.project.name;
+					const contextRoot = normalizeContextRoot(rawCtx) || dep.project.name;
+					const warDir = path.join(resolvedExploded, modFileName);
+					const webRoot = path.resolve(
+						dep.project.rootDir,
+						dep.project.webContentPaths[0] ?? 'public_html'
+					);
+					fs.mkdirSync(warDir, { recursive: true });
+
+					const wlsXmlPath = path.join(warDir, 'WEB-INF', 'weblogic.xml');
+					const srcWlsXml = path.join(webRoot, 'WEB-INF', 'weblogic.xml');
+					const existingWls = fs.existsSync(srcWlsXml)
+						? fs.readFileSync(srcWlsXml, 'utf8')
+						: fs.existsSync(wlsXmlPath)
+							? fs.readFileSync(wlsXmlPath, 'utf8')
+							: undefined;
+
+					const jarsRes = collectProjectDeployedJars(request.workspace, dep.project, true);
+					const [webSync, clsMod, jarStats] = await Promise.all([
+						syncDirectoryChangedFilesAsync(webRoot, warDir, {
+							mode: 'web',
+							contextRoot,
+						}),
+						syncModuleClassesAsync(
+							dep.project,
+							modFileName,
+							path.join(warDir, 'WEB-INF', 'classes'),
+							false
+						),
+						diffCopyJarFilesAsync(jarsRes.jars, path.join(warDir, 'WEB-INF', 'lib')),
+					]);
+					writeFileIfChanged(
+						wlsXmlPath,
+						patchWebLogicXmlForDevReload(existingWls, contextRoot)
+					);
+					copiedWebFiles += webSync.copiedFiles.length;
+					copiedJars += jarStats.copied;
+					skippedJars += jarStats.skipped;
+					return {
+						kind: 'war' as const,
+						modFileName,
+						contextRoot,
+						clsMod,
+						webMod: {
+							projectName: dep.project.name,
+							warModuleName: modFileName,
+							sourceWebRootDir: webRoot,
+							explodedWarDir: warDir,
+							contextRoot,
+						} satisfies ExplodedWebModuleMapping,
+					};
+				}
+				return undefined;
+			})
+		);
+
+		for (const item of depResults) {
+			if (!item) {
+				continue;
+			}
+			classModules.push(item.clsMod);
+			if (item.kind === 'ejb') {
+				ejbUris.push(item.modFileName);
+				earLevelJars.push(...item.earJars);
+			} else {
+				webXmlMods.push({ webUri: item.modFileName, contextRoot: item.contextRoot });
+				webModules.push(item.webMod);
+			}
+		}
+
+		const dedupedEarJars = Array.from(new Set(earLevelJars));
+		const earJarStats = await diffCopyJarFilesAsync(
+			dedupedEarJars,
+			path.join(resolvedExploded, 'lib')
+		);
+		copiedJars += earJarStats.copied;
+		skippedJars += earJarStats.skipped;
+
+		const rawManifest =
+			findWorkspaceMetaInfFile(request.workspace, 'MANIFEST.MF') ?? 'Manifest-Version: 1.0\r\n';
+		writeFileIfChanged(
+			path.join(resolvedExploded, 'META-INF', 'MANIFEST.MF'),
+			stripManifestApplicationVersion(rawManifest)
+		);
+
+		const rawAppXml =
+			findWorkspaceMetaInfFile(request.workspace, 'application.xml') ??
+			generateApplicationXml({ ejbModules: ejbUris, webModules: webXmlMods });
+		writeFileIfChanged(path.join(resolvedExploded, 'META-INF', 'application.xml'), rawAppXml);
+
+		const srcWlsAppXml = findWorkspaceMetaInfFile(request.workspace, 'weblogic-application.xml');
+		writeFileIfChanged(
+			path.join(resolvedExploded, 'META-INF', 'weblogic-application.xml'),
+			patchWebLogicApplicationXmlForFastSwap(srcWlsAppXml, enableFastSwap)
+		);
+	} else {
+		const ownerProject =
+			request.project ??
+			request.workspace.projects.find((p) => p.name === request.profile.ownerProject);
+		if (ownerProject) {
+			const rawCtx =
+				request.profile.contextRoot ??
+				ownerProject.webContextRoot ??
+				request.profile.enterpriseAppName ??
+				request.profile.name;
+			const contextRoot = normalizeContextRoot(rawCtx) || ownerProject.name;
+			const webRoot = path.resolve(
+				ownerProject.rootDir,
+				ownerProject.webContentPaths[0] ?? 'public_html'
+			);
+			const modFileName = getModuleArchiveFileName(request.profile);
+			const jarsRes = collectProjectDeployedJars(request.workspace, ownerProject, true);
+
+			const [webSync, clsMod, jarStats] = await Promise.all([
+				syncDirectoryChangedFilesAsync(webRoot, resolvedExploded, {
+					mode: 'web',
+					contextRoot,
+				}),
+				syncModuleClassesAsync(
+					ownerProject,
+					modFileName,
+					path.join(resolvedExploded, 'WEB-INF', 'classes'),
+					false
+				),
+				diffCopyJarFilesAsync(jarsRes.jars, path.join(resolvedExploded, 'WEB-INF', 'lib')),
+			]);
+
+			const wlsXmlPath = path.join(resolvedExploded, 'WEB-INF', 'weblogic.xml');
+			const srcWlsXml = path.join(webRoot, 'WEB-INF', 'weblogic.xml');
+			const existingWls = fs.existsSync(srcWlsXml)
+				? fs.readFileSync(srcWlsXml, 'utf8')
+				: undefined;
+			writeFileIfChanged(wlsXmlPath, patchWebLogicXmlForDevReload(existingWls, contextRoot));
+
+			copiedWebFiles += webSync.copiedFiles.length;
+			copiedJars += jarStats.copied;
+			skippedJars += jarStats.skipped;
+			classModules.push(clsMod);
 			webModules.push({
 				projectName: ownerProject.name,
 				warModuleName: modFileName,

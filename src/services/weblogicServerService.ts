@@ -9,6 +9,7 @@ import {
 } from '../core/models/jdeveloperModel';
 import { maskSensitiveLogLine } from '../core/weblogic/weblogicOutputParser';
 import { WebLogicDomainProfile } from '../core/weblogic/weblogicDomainInspector';
+import { WebLogicRestAppInfo } from '../core/weblogic/weblogicRestClient';
 import { ApplicationDiscoveryService } from './applicationDiscoveryService';
 import { DeploymentService } from './deploymentService';
 import { WebLogicCredentialsService } from './weblogicCredentialsService';
@@ -62,6 +63,9 @@ export class WebLogicServerService implements vscode.Disposable {
 			},
 			(domainId) => {
 				this.deployerService.clearLiveApps(domainId);
+			},
+			(domain) => {
+				void this.deployerService.refreshLiveAppsSilentIfStored(domain);
 			}
 		);
 		this.deployerService = new WebLogicDeployerService(
@@ -90,6 +94,10 @@ export class WebLogicServerService implements vscode.Disposable {
 
 	getLiveDeployedApps(domainId: string): readonly string[] | undefined {
 		return this.deployerService.getLiveDeployedApps(domainId);
+	}
+
+	getLiveDeployedAppDetails(domainId: string): readonly WebLogicRestAppInfo[] | undefined {
+		return this.deployerService.getLiveDeployedAppDetails(domainId);
 	}
 
 	async isTcpPortOpen(host: string, port: number): Promise<boolean> {

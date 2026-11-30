@@ -4,8 +4,8 @@
 Build a VS Code extension acting as a non-invasive integration layer for **Oracle JDeveloper 12c** applications (Legacy Java EE, JDK 8, WebLogic) inside VS Code—without migrating projects to Maven/Gradle and without modifying legacy `.jws` or `.jpr` metadata files.
 
 ## Current Status
-- **Status:** Phase 7A Implemented (Pending F5 Verification)
-- **Next Step:** Verify Phase 6.5 / 7A via `Ctrl+F5` Extension Development Host (Live `.class` Sync, Direct Exploded Assembly, Live Web Sync), then finalize Phase 7 VSIX packaging.
+- **Status:** Phase 7A.5 Implemented (Pending F5 Verification)
+- **Next Step:** Verify Phase 6.5 / 7A / 7A.5 via `Ctrl+F5` Extension Development Host (REST fast-path, Deployments auto-refresh, Fast Startup/Debug, Async Copy, Live Sync), then finalize Phase 7 VSIX packaging.
 
 ## Scope & Non-Goals
 - **In-Scope:**
@@ -46,6 +46,7 @@ Build a VS Code extension acting as a non-invasive integration layer for **Oracl
 - **Phase 6.5 — Fast Dev Mode & Live Web Sync (Implemented — Pending F5 Verification):** Exploded `-nostage` EAR/WAR deployment under `.jdev-vscode/exploded/`, XSD-safe `weblogic.xml` dev reload patching, automatic `<100ms` Live Web Sync on save via Status Bar, incremental Java recompile sync, and `Rebuild & Redeploy Exploded App`.
 - **Phase 7.0 — Modular Refactoring (Completed & Verified):** Extracted `weblogicOutputParser.ts` from `weblogicCommandBuilder.ts`; decomposed `weblogicServerService.ts` into `weblogicCredentialsService.ts`, `weblogicLifecycleService.ts`, `weblogicDeployerService.ts`, and a thin facade; moved command handlers from `extension.ts` into `src/commands/` (`projectCommands.ts`, `serverCommands.ts`, `runDebugCommands.ts`).
 - **Phase 7A — Performance Leap (Implemented — Pending F5 Verification):** Extracted `weblogicAppXmlPatcher.ts`, added `classSyncHelper.ts` + `LiveClassSyncService` (silent `.jdev-vscode/bin` sync & smart `ojmake64` skip), `DirectExplodedAssembler` (in-place diff assembly skipping 80 MB `.ear` zip/unzip with `ojdeploy64` fallback), and opt-in `weblogicFastSwap`.
+- **Phase 7A.5 — WLS REST Fast-Path, Auto-Refresh, Fast Startup & Async Copy (Implemented — Pending F5 Verification):** Added pure-Node `weblogicRestClient.ts` (`listAppDeployments`, `shutdownServer`, `deployApp`, `redeployApp`, `undeployApp` with HTTP `202` polling & automatic CLI fallback), live deployment state icons + automatic `Deployments` refresh, `DERBY_FLAG=false` + Fast Debug JDWP (`debugFlag=false`) + opt-in `fastServerStartup`, event-driven `waitForServerRunning()`, and bounded-concurrency async parallel copy.
 - **Phase 7 — Hardening & Packaging:** End-to-end validation against real legacy Java EE applications, automated tests, and VSIX packaging.
 
 ## MVP Criteria

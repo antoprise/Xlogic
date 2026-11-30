@@ -8,7 +8,7 @@ import {
 	syncClassOutputDirectory,
 } from '../core/weblogic/classSyncHelper';
 import {
-	assembleDirectExplodedDeployment,
+	assembleDirectExplodedDeploymentAsync,
 	checkDirectAssemblyEligibility,
 } from '../core/weblogic/directExplodedAssembler';
 import {
@@ -680,7 +680,7 @@ export class RunDebugService {
 						cancellable: false,
 					},
 					async () =>
-						assembleDirectExplodedDeployment({
+						assembleDirectExplodedDeploymentAsync({
 							explodedDir,
 							workspace: candidate.workspace,
 							profile: candidate.profile,

@@ -8,7 +8,7 @@ import {
 	JDeveloperWorkspace,
 } from '../models/jdeveloperModel';
 import { extractZipToDirectory } from '../zip/jarEntryReader';
-import { DEFAULT_JDT_BIN_DIR, getLatestFileMtimeMs } from './classSyncHelper';
+import { DEFAULT_JDT_BIN_DIR, getLatestFileMtimeMs, runWithConcurrency } from './classSyncHelper';
 import {
 	patchWebLogicApplicationXmlForFastSwap,
 	patchWebLogicXmlForDevReload,
@@ -539,6 +539,97 @@ export function syncDirectoryChangedFiles(
 	};
 
 	walk(srcDir, '');
+	return { copiedFiles, descriptorFiles, skippedCount };
+}
+
+/**
+ * Bounded-concurrency async variant of `syncDirectoryChangedFiles` (16 parallel copies).
+ */
+export async function syncDirectoryChangedFilesAsync(
+	srcDir: string,
+	destDir: string,
+	options?: { mode?: 'web' | 'all'; contextRoot?: string; concurrency?: number }
+): Promise<SyncDirectoryResult> {
+	const copiedFiles: string[] = [];
+	const descriptorFiles: string[] = [];
+	let skippedCount = 0;
+
+	if (!fs.existsSync(srcDir)) {
+		return { copiedFiles, descriptorFiles, skippedCount };
+	}
+
+	const mode = options?.mode ?? 'web';
+	const tasks: Array<{ srcChild: string; destChild: string; relChild: string }> = [];
+
+	const walk = (currentSrc: string, relBase: string): void => {
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(currentSrc, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			if (
+				entry.name === '.data' ||
+				entry.name === '.wlsjsps' ||
+				entry.name === '.git' ||
+				entry.name === '.svn'
+			) {
+				continue;
+			}
+			const srcChild = path.join(currentSrc, entry.name);
+			const relChild = relBase ? `${relBase}/${entry.name}` : entry.name;
+			const destChild = path.join(destDir, ...relChild.split('/'));
+
+			if (entry.isDirectory()) {
+				walk(srcChild, relChild);
+				continue;
+			}
+			if (!entry.isFile()) {
+				continue;
+			}
+			if (mode === 'web' && classifyWebAssetChange(relChild) === 'ignored') {
+				skippedCount++;
+				continue;
+			}
+			if (!needsCopy(srcChild, destChild)) {
+				skippedCount++;
+				continue;
+			}
+			tasks.push({ srcChild, destChild, relChild });
+		}
+	};
+
+	walk(srcDir, '');
+
+	const createdDirs = new Set<string>();
+	for (const task of tasks) {
+		const parent = path.dirname(task.destChild);
+		if (!createdDirs.has(parent)) {
+			fs.mkdirSync(parent, { recursive: true });
+			createdDirs.add(parent);
+		}
+	}
+
+	await runWithConcurrency(tasks, options?.concurrency ?? 16, async (task) => {
+		if (mode === 'web') {
+			const applied = syncSingleWebAssetFile(
+				task.srcChild,
+				task.destChild,
+				task.relChild,
+				options?.contextRoot
+			);
+			if (applied === 'descriptorRequiresRedeploy') {
+				descriptorFiles.push(task.relChild);
+			} else if (applied === 'hotAsset') {
+				copiedFiles.push(task.relChild);
+			}
+		} else {
+			await fs.promises.copyFile(task.srcChild, task.destChild);
+			copiedFiles.push(task.relChild);
+		}
+	});
+
 	return { copiedFiles, descriptorFiles, skippedCount };
 }
 

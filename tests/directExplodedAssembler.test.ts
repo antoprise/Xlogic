@@ -18,6 +18,7 @@ import {
 } from '../src/core/weblogic/classSyncHelper';
 import {
 	assembleDirectExplodedDeployment,
+	assembleDirectExplodedDeploymentAsync,
 	checkDirectAssemblyEligibility,
 } from '../src/core/weblogic/directExplodedAssembler';
 import {
@@ -386,7 +387,7 @@ describe('directExplodedAssembler', () => {
 		assert.ok(filteredCheck.reason?.includes('custom fileGroups'));
 	});
 
-	it('routes dot-named package source modules to ojmake classes output and skips byte-identical extracted JARs', () => {
+	it('routes dot-named package source modules to ojmake classes output and skips byte-identical extracted JARs', async () => {
 		const wsRoot = createTempDir('jdev-hybrid-dotpkg-');
 		const modelDir = path.join(wsRoot, 'Model');
 		const wsProjDir = path.join(wsRoot, 'WebService');
@@ -599,5 +600,46 @@ describe('directExplodedAssembler', () => {
 		const staleAfterTouch = isJdtOutputFreshForWorkspace(workspace);
 		assert.equal(staleAfterTouch.fresh, false);
 		assert.deepEqual(staleAfterTouch.staleOjmakeProjects, ['WebService']);
+
+		// Async parallel assembly produces identical valid output and skips unchanged JARs
+		fs.utimesSync(javaFile, pastTime, pastTime);
+		const asyncResult = await assembleDirectExplodedDeploymentAsync({
+			explodedDir: path.join(wsRoot, '.jdev-vscode', 'exploded', 'CFS_ASYNC'),
+			workspace,
+			profile: earProfile,
+			domainId: 'defaultdomain',
+			preferJdtClasses: true,
+			enableFastSwap: true,
+		});
+		assert.equal(asyncResult.copiedJars, 1);
+		assert.equal(asyncResult.copiedClassFiles, 2);
+		assert.equal(
+			fs.existsSync(
+				path.join(
+					wsRoot,
+					'.jdev-vscode',
+					'exploded',
+					'CFS_ASYNC',
+					'CFSAPIWar.war',
+					'WEB-INF',
+					'classes',
+					'customs',
+					'cfsapi',
+					'resource',
+					'CFSServiceControl.class'
+				)
+			),
+			true
+		);
+		const asyncSecond = await assembleDirectExplodedDeploymentAsync({
+			explodedDir: path.join(wsRoot, '.jdev-vscode', 'exploded', 'CFS_ASYNC'),
+			workspace,
+			profile: earProfile,
+			domainId: 'defaultdomain',
+			preferJdtClasses: true,
+			enableFastSwap: true,
+		});
+		assert.equal(asyncSecond.copiedJars, 0);
+		assert.equal(asyncSecond.skippedJars, 1);
 	});
 });

@@ -296,6 +296,156 @@ export function syncClassOutputDirectory(
 	return { copiedFiles, removedFiles, skippedCount, errors };
 }
 
+export async function runWithConcurrency<T>(
+	items: readonly T[],
+	concurrency: number,
+	worker: (item: T) => Promise<void>
+): Promise<void> {
+	if (items.length === 0) {
+		return;
+	}
+	const limit = Math.max(1, Math.min(concurrency, items.length));
+	let nextIndex = 0;
+	const runners = Array.from({ length: limit }, async () => {
+		while (nextIndex < items.length) {
+			const current = items[nextIndex++];
+			await worker(current);
+		}
+	});
+	await Promise.all(runners);
+}
+
+/**
+ * Async bounded-concurrency variant of `syncClassOutputDirectory` (16 parallel copies)
+ * for faster direct exploded assembly without blocking the extension host event loop.
+ */
+export async function syncClassOutputDirectoryAsync(
+	srcDir: string,
+	destDir: string,
+	options?: { isEjbModule?: boolean; pruneStale?: boolean; concurrency?: number }
+): Promise<ClassSyncResult> {
+	const copiedFiles: string[] = [];
+	const removedFiles: string[] = [];
+	const errors: string[] = [];
+	let skippedCount = 0;
+
+	if (!fs.existsSync(srcDir)) {
+		return { copiedFiles, removedFiles, skippedCount, errors };
+	}
+
+	const isEjbModule = options?.isEjbModule === true;
+	const pruneStale = options?.pruneStale !== false;
+	const expectedSrcClassKeys = new Set<string>();
+	const tasks: Array<{ srcChild: string; destChild: string; relChild: string }> = [];
+
+	const walkSrc = (currentSrc: string, relBase: string): void => {
+		let entries: fs.Dirent[];
+		try {
+			entries = fs.readdirSync(currentSrc, { withFileTypes: true });
+		} catch {
+			return;
+		}
+		for (const entry of entries) {
+			const srcChild = path.join(currentSrc, entry.name);
+			const relChild = relBase ? `${relBase}/${entry.name}` : entry.name;
+			if (entry.isDirectory()) {
+				if (
+					entry.name === '.data' ||
+					entry.name === '.wlsjsps' ||
+					entry.name === '.git' ||
+					entry.name === '.svn'
+				) {
+					continue;
+				}
+				walkSrc(srcChild, relChild);
+				continue;
+			}
+			if (!entry.isFile()) {
+				continue;
+			}
+			if (isIgnoredClassOutputEntry(relChild, isEjbModule)) {
+				skippedCount++;
+				continue;
+			}
+			if (entry.name.toLowerCase().endsWith('.class')) {
+				expectedSrcClassKeys.add(relChild.toLowerCase());
+			}
+			const destChild = path.join(destDir, ...relChild.split('/'));
+			if (!needsCopy(srcChild, destChild)) {
+				skippedCount++;
+				continue;
+			}
+			tasks.push({ srcChild, destChild, relChild });
+		}
+	};
+
+	walkSrc(srcDir, '');
+
+	const createdDirs = new Set<string>();
+	for (const task of tasks) {
+		const parent = path.dirname(task.destChild);
+		if (!createdDirs.has(parent)) {
+			fs.mkdirSync(parent, { recursive: true });
+			createdDirs.add(parent);
+		}
+	}
+
+	await runWithConcurrency(tasks, options?.concurrency ?? 16, async (task) => {
+		try {
+			await fs.promises.copyFile(task.srcChild, task.destChild);
+			copiedFiles.push(task.relChild);
+		} catch (error) {
+			const msg = error instanceof Error ? error.message : String(error);
+			errors.push(`${task.relChild}: ${msg}`);
+		}
+	});
+
+	if (pruneStale && fs.existsSync(destDir)) {
+		const walkDest = (currentDest: string, relBase: string): void => {
+			let entries: fs.Dirent[];
+			try {
+				entries = fs.readdirSync(currentDest, { withFileTypes: true });
+			} catch {
+				return;
+			}
+			for (const entry of entries) {
+				const destChild = path.join(currentDest, entry.name);
+				const relChild = relBase ? `${relBase}/${entry.name}` : entry.name;
+				if (entry.isDirectory()) {
+					const removedBefore = removedFiles.length;
+					walkDest(destChild, relChild);
+					if (removedFiles.length > removedBefore) {
+						try {
+							if (fs.readdirSync(destChild).length === 0) {
+								fs.rmdirSync(destChild);
+							}
+						} catch {
+							// Ignore directory cleanup error
+						}
+					}
+					continue;
+				}
+				if (
+					entry.isFile() &&
+					entry.name.toLowerCase().endsWith('.class') &&
+					!expectedSrcClassKeys.has(relChild.toLowerCase())
+				) {
+					try {
+						fs.rmSync(destChild, { force: true });
+						removedFiles.push(relChild);
+					} catch (error) {
+						const msg = error instanceof Error ? error.message : String(error);
+						errors.push(`prune ${relChild}: ${msg}`);
+					}
+				}
+			}
+		};
+		walkDest(destDir, '');
+	}
+
+	return { copiedFiles, removedFiles, skippedCount, errors };
+}
+
 /**
  * Syncs a single outer class family (`Foo.class` + `Foo$*.class`) or classpath resource
  * when ECJ/JDT modifies or deletes files inside `.jdev-vscode/bin/`.

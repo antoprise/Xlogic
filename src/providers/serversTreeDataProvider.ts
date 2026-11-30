@@ -8,6 +8,7 @@ import {
 	JDeveloperWorkspace,
 } from '../core/models/jdeveloperModel';
 import { WebLogicDomainProfile } from '../core/weblogic/weblogicDomainInspector';
+import { WebLogicRestAppInfo } from '../core/weblogic/weblogicRestClient';
 import { ApplicationDiscoveryService } from '../services/applicationDiscoveryService';
 import {
 	WebLogicServerService,
@@ -84,13 +85,79 @@ function formatStatusPresentation(
 	}
 }
 
+function formatLiveAppState(rawState?: string): {
+	label: string;
+	icon: vscode.ThemeIcon;
+} {
+	const upper = (rawState ?? '').trim().toUpperCase();
+	if (upper.includes('ACTIVE')) {
+		return {
+			label: 'Active',
+			icon: new vscode.ThemeIcon('pass-filled', new vscode.ThemeColor('testing.iconPassed')),
+		};
+	}
+	if (upper.includes('FAILED')) {
+		return {
+			label: 'Failed',
+			icon: new vscode.ThemeIcon('error', new vscode.ThemeColor('testing.iconFailed')),
+		};
+	}
+	if (upper.includes('PREPARED') || upper.includes('ADMIN') || upper.includes('NEW')) {
+		const pretty = upper.replace(/^STATE_/, '');
+		return {
+			label: pretty.charAt(0) + pretty.slice(1).toLowerCase(),
+			icon: new vscode.ThemeIcon('warning', new vscode.ThemeColor('editorWarning.foreground')),
+		};
+	}
+	return {
+		label: rawState ? rawState.replace(/^STATE_/i, '') : 'deployed (live)',
+		icon: new vscode.ThemeIcon('layers'),
+	};
+}
+
 function buildDeploymentsGroup(
 	domain: WebLogicDomainProfile,
-	liveApps: readonly string[] | undefined
+	liveApps: readonly string[] | undefined,
+	liveDetails?: readonly WebLogicRestAppInfo[]
 ): ServerTreeItem {
 	const items: ServerTreeItem[] = [];
 
-	if (liveApps !== undefined) {
+	if (liveDetails !== undefined) {
+		for (const detail of liveDetails) {
+			const appIdentifier = detail.appVersion
+				? `${detail.name}#${detail.appVersion}`
+				: detail.name;
+			const stateInfo = formatLiveAppState(detail.state);
+			const fallbackConfig = domain.apps.find(
+				(a) => a.name.toLowerCase() === appIdentifier.toLowerCase() || a.name.toLowerCase() === detail.name.toLowerCase()
+			);
+			const sourcePath = detail.sourcePath ?? fallbackConfig?.sourcePath;
+			const leaf = new ServerTreeItem(
+				detail.appVersion ? `${detail.name} [Version=${detail.appVersion}]` : detail.name,
+				vscode.TreeItemCollapsibleState.None,
+				[],
+				domain,
+				appIdentifier
+			);
+			leaf.description = detail.moduleType
+				? `${detail.moduleType} • ${stateInfo.label}`
+				: stateInfo.label;
+			leaf.tooltip = [
+				`Application: ${detail.name}`,
+				detail.appVersion ? `Version: ${detail.appVersion}` : undefined,
+				`State: ${detail.state ?? stateInfo.label}`,
+				detail.moduleType ? `Module Type: ${detail.moduleType}` : undefined,
+				detail.stagingMode ? `Staging Mode: ${detail.stagingMode}` : undefined,
+				`Target: ${domain.adminServerName}`,
+				sourcePath ? `Source: ${sourcePath}` : undefined,
+			]
+				.filter((line): line is string => line !== undefined)
+				.join('\n');
+			leaf.iconPath = stateInfo.icon;
+			leaf.contextValue = 'jdeveloper.weblogicDeployedApp';
+			items.push(leaf);
+		}
+	} else if (liveApps !== undefined) {
 		for (const appName of liveApps) {
 			const leaf = new ServerTreeItem(
 				appName,
@@ -119,6 +186,7 @@ function buildDeploymentsGroup(
 				`Application: ${app.name}`,
 				app.moduleType ? `Module Type: ${app.moduleType}` : undefined,
 				app.target ? `Target: ${app.target}` : undefined,
+				app.stagingMode ? `Staging Mode: ${app.stagingMode}` : undefined,
 				app.sourcePath ? `Source: ${app.sourcePath}` : undefined,
 			]
 				.filter((line): line is string => line !== undefined)
@@ -137,7 +205,7 @@ function buildDeploymentsGroup(
 		items,
 		domain
 	);
-	group.description = liveApps !== undefined ? 'live' : 'config.xml';
+	group.description = liveDetails !== undefined || liveApps !== undefined ? 'live' : 'config.xml';
 	group.iconPath = new vscode.ThemeIcon('cloud-upload');
 	group.contextValue = 'jdeveloper.weblogicDeploymentsGroup';
 	return group;
@@ -311,7 +379,11 @@ export class ServersTreeDataProvider
 			const presentation = formatStatusPresentation(domain, status, isActive);
 
 			const children: ServerTreeItem[] = [
-				buildDeploymentsGroup(domain, this.weblogicService.getLiveDeployedApps(domain.id)),
+				buildDeploymentsGroup(
+					domain,
+					this.weblogicService.getLiveDeployedApps(domain.id),
+					this.weblogicService.getLiveDeployedAppDetails(domain.id)
+				),
 			];
 
 			const quickDeploy = buildQuickDeployGroup(domain, workspaces);

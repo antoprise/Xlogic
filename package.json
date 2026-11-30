@@ -632,6 +632,21 @@
           "type": "boolean",
           "default": false,
           "description": "Opt-in: inject <fast-swap> into the exploded copy's weblogic-application.xml. Not recommended for EJB 2.x or JPA EclipseLink weaving."
+        },
+        "jdeveloper.useWebLogicRestApi": {
+          "type": "boolean",
+          "default": true,
+          "description": "Use WebLogic 12c Management REST API for fast app listing, shutdown, deploy, redeploy, and undeploy, with automatic CLI fallback."
+        },
+        "jdeveloper.disableDerbyOnStart": {
+          "type": "boolean",
+          "default": false,
+          "description": "Set DERBY_FLAG=false (and pass noderby) when starting WebLogic Domain. Keep false for JDeveloper DefaultDomain (uses Derby for OPSS/MDS)."
+        },
+        "jdeveloper.fastServerStartup": {
+          "type": "boolean",
+          "default": true,
+          "description": "Append -XX:+TieredCompilation -XX:TieredStopAtLevel=1 -noverify (and default 1024m ParallelGC heap if unset) when starting WebLogic."
         }
       }
     }

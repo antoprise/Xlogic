@@ -22,6 +22,8 @@ export interface StartWebLogicCommandRequest {
 	debugMode?: boolean;
 	debugPort?: number;
 	userMemArgs?: string;
+	disableDerby?: boolean;
+	fastServerStartup?: boolean;
 	baseEnv?: NodeJS.ProcessEnv;
 	platform?: NodeJS.Platform;
 	comSpec?: string;
@@ -116,18 +118,56 @@ export function resolveWebLogicJar(
 	};
 }
 
+function appendUniqueJvmFlag(
+	currentOptions: string,
+	flag: string,
+	matchPattern?: RegExp
+): string {
+	const trimmed = currentOptions.trim();
+	if (matchPattern ? matchPattern.test(trimmed) : trimmed.includes(flag)) {
+		return trimmed;
+	}
+	return trimmed.length > 0 ? `${trimmed} ${flag}` : flag;
+}
+
 export function buildStartWebLogicCommand(
 	request: StartWebLogicCommandRequest
 ): WebLogicCommandSpec {
 	const platform = request.platform ?? process.platform;
 	const debugMode = request.debugMode === true;
 	const debugPort = request.debugPort ?? 8453;
+	const disableDerby = request.disableDerby === true;
+	const fastServerStartup = request.fastServerStartup !== false;
 	const env = copyProcessEnv(request.baseEnv);
 
-	env.debugFlag = debugMode ? 'true' : 'false';
+	// Always keep setDomainEnv debugFlag=false to avoid -Djava.compiler=NONE JIT penalty;
+	// use standard JDWP -agentlib:jdwp in JAVA_OPTIONS when debugMode is enabled.
+	env.debugFlag = 'false';
+	if (disableDerby) {
+		env.DERBY_FLAG = 'false';
+	}
+
+	let javaOptions = env.JAVA_OPTIONS ?? '';
 	if (debugMode) {
 		env.DEBUG_PORT = String(debugPort);
+		javaOptions = appendUniqueJvmFlag(
+			javaOptions,
+			`-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=${debugPort}`,
+			/(?:-agentlib:jdwp|-Xrunjdwp)\b/i
+		);
 	}
+	if (fastServerStartup) {
+		javaOptions = appendUniqueJvmFlag(javaOptions, '-XX:+TieredCompilation', /-XX:[+-]TieredCompilation\b/);
+		javaOptions = appendUniqueJvmFlag(javaOptions, '-XX:TieredStopAtLevel=1', /-XX:TieredStopAtLevel=/);
+		javaOptions = appendUniqueJvmFlag(javaOptions, '-noverify', /-noverify\b/);
+		if (!(request.userMemArgs?.trim()) && !(env.USER_MEM_ARGS?.trim())) {
+			env.USER_MEM_ARGS = '-Xms1024m -Xmx1024m -XX:+UseParallelGC';
+		}
+	}
+	if (javaOptions.length > 0) {
+		env.JAVA_OPTIONS = javaOptions;
+	}
+
 	if (request.userMemArgs && request.userMemArgs.trim().length > 0) {
 		env.USER_MEM_ARGS = request.userMemArgs.trim();
 	}
@@ -136,14 +176,14 @@ export function buildStartWebLogicCommand(
 	const scriptPath = normalizeCliPath(request.domain.startScriptPath, platform);
 	const modeSuffix = debugMode ? ` (Debug :${debugPort})` : '';
 	const label = `Start ${request.domain.adminServerName} [${request.domain.displayName}]${modeSuffix}`;
+	const scriptFlags = disableDerby ? ['nodebug', 'noderby'] : ['nodebug'];
 
 	if (platform === 'win32') {
 		const comSpec = request.comSpec ?? env.ComSpec ?? process.env.ComSpec ?? 'cmd.exe';
-		const args = debugMode ? ['/d', '/c', scriptPath] : ['/d', '/c', scriptPath, 'nodebug'];
 		return {
 			label,
 			executablePath: comSpec,
-			args,
+			args: ['/d', '/c', scriptPath, ...scriptFlags],
 			cwd,
 			env,
 		};
@@ -152,7 +192,7 @@ export function buildStartWebLogicCommand(
 	return {
 		label,
 		executablePath: scriptPath,
-		args: debugMode ? [] : ['nodebug'],
+		args: scriptFlags,
 		cwd,
 		env,
 	};

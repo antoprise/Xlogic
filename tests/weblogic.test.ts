@@ -207,7 +207,8 @@ describe('weblogicCommandBuilder', () => {
 		const domain = inspectWebLogicDomain(domDir, 'configured', undefined, 'win32') as WebLogicDomainProfile;
 		assert.ok(domain);
 
-		// 1. Start Normal -> passes nodebug + debugFlag=false via cmd.exe /d /c
+		// 1. Start Normal -> default disableDerby=false (keeps Derby for JDev OPSS/MDS),
+		// fastServerStartup=true (TieredStopAtLevel=1 -noverify + 1024m ParallelGC), debugFlag=false
 		const startNormal = buildStartWebLogicCommand({
 			domain,
 			debugMode: false,
@@ -216,23 +217,56 @@ describe('weblogicCommandBuilder', () => {
 		});
 		assert.equal(startNormal.executablePath, 'C:\\Windows\\System32\\cmd.exe');
 		assert.deepEqual(startNormal.args.slice(0, 2), ['/d', '/c']);
-		assert.equal(startNormal.args[3], 'nodebug');
+		assert.equal(startNormal.args.includes('nodebug'), true);
+		assert.equal(startNormal.args.includes('noderby'), false);
 		assert.equal(startNormal.env.debugFlag, 'false');
+		assert.equal(startNormal.env.DERBY_FLAG, undefined);
+		assert.ok(startNormal.env.JAVA_OPTIONS.includes('-XX:+TieredCompilation'));
+		assert.ok(startNormal.env.JAVA_OPTIONS.includes('-XX:TieredStopAtLevel=1'));
+		assert.ok(startNormal.env.JAVA_OPTIONS.includes('-noverify'));
+		assert.equal(startNormal.env.USER_MEM_ARGS, '-Xms1024m -Xmx1024m -XX:+UseParallelGC');
 		assert.equal(startNormal.cwd, domain.domainHome);
 
-		// 2. Start Debug -> debugFlag=true + DEBUG_PORT=8453, no nodebug
+		// 2. Start Fast Debug -> keeps debugFlag=false + nodebug (bypasses -Djava.compiler=NONE)
+		// and injects standard JDWP agent into JAVA_OPTIONS (deduplicated)
 		const startDebug = buildStartWebLogicCommand({
 			domain,
 			debugMode: true,
 			debugPort: 8453,
 			userMemArgs: '-Xms512m -Xmx1024m',
+			baseEnv: { JAVA_OPTIONS: '-Dfoo=bar -noverify' },
 			platform: 'win32',
 			comSpec: 'C:\\Windows\\System32\\cmd.exe',
 		});
-		assert.equal(startDebug.args.includes('nodebug'), false);
-		assert.equal(startDebug.env.debugFlag, 'true');
+		assert.equal(startDebug.args.includes('nodebug'), true);
+		assert.equal(startDebug.args.includes('noderby'), false);
+		assert.equal(startDebug.env.debugFlag, 'false');
+		assert.equal(startDebug.env.DERBY_FLAG, undefined);
 		assert.equal(startDebug.env.DEBUG_PORT, '8453');
 		assert.equal(startDebug.env.USER_MEM_ARGS, '-Xms512m -Xmx1024m');
+		assert.ok(
+			startDebug.env.JAVA_OPTIONS.includes(
+				'-agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=8453'
+			)
+		);
+		assert.ok(startDebug.env.JAVA_OPTIONS.includes('-XX:+TieredCompilation'));
+		assert.ok(startDebug.env.JAVA_OPTIONS.includes('-XX:TieredStopAtLevel=1'));
+		assert.equal((startDebug.env.JAVA_OPTIONS.match(/-noverify/g) ?? []).length, 1);
+
+		// 2b. Explicit disableDerby: true + fastServerStartup: false sets DERBY_FLAG=false + noderby
+		// and omits fast startup JVM flags
+		const startExplicitCustom = buildStartWebLogicCommand({
+			domain,
+			debugMode: false,
+			disableDerby: true,
+			fastServerStartup: false,
+			platform: 'win32',
+			comSpec: 'C:\\Windows\\System32\\cmd.exe',
+		});
+		assert.equal(startExplicitCustom.args.includes('noderby'), true);
+		assert.equal(startExplicitCustom.env.DERBY_FLAG, 'false');
+		assert.equal(startExplicitCustom.env.USER_MEM_ARGS, undefined);
+		assert.equal(startExplicitCustom.env.JAVA_OPTIONS, undefined);
 
 		// 3. Stop -> credentials strictly in env, NEVER in args, cwd = domainHome
 		// On Windows, batch metacharacters (&^|<>()) are caret-escaped for stopWebLogic.cmd
