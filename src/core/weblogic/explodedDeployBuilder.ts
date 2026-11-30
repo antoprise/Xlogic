@@ -8,7 +8,19 @@ import {
 	JDeveloperWorkspace,
 } from '../models/jdeveloperModel';
 import { extractZipToDirectory } from '../zip/jarEntryReader';
+import { DEFAULT_JDT_BIN_DIR, getLatestFileMtimeMs } from './classSyncHelper';
+import {
+	patchWebLogicApplicationXmlForFastSwap,
+	patchWebLogicXmlForDevReload,
+	stripManifestApplicationVersion,
+} from './weblogicAppXmlPatcher';
 import { normalizeContextRoot } from './webRunTargetResolver';
+
+export {
+	patchWebLogicApplicationXmlForFastSwap,
+	patchWebLogicXmlForDevReload,
+	stripManifestApplicationVersion,
+};
 
 export const EXPLODED_META_FILENAME = '.jdev-exploded-meta.json';
 
@@ -24,7 +36,9 @@ export interface ExplodedClassModuleMapping {
 	projectName: string;
 	moduleName: string;
 	sourceClassesDir: string;
+	jdtBinDir?: string;
 	explodedClassesDir: string;
+	isEjbModule?: boolean;
 }
 
 export interface ExplodedDeploymentMetadata {
@@ -36,6 +50,8 @@ export interface ExplodedDeploymentMetadata {
 	explodedDir: string;
 	sourceArchivePath: string;
 	domainId?: string;
+	assemblyMode?: 'direct' | 'archive';
+	fastSwapEnabled?: boolean;
 	createdAt: number;
 	lastWebSyncAt: number;
 	lastJavaSyncAt: number;
@@ -55,6 +71,7 @@ export interface PrepareExplodedDeploymentRequest {
 	profile: JDeveloperDeploymentProfile;
 	project?: JDeveloperProject;
 	domainId?: string;
+	enableFastSwap?: boolean;
 }
 
 export type WebAssetChangeKind = 'hotAsset' | 'descriptorRequiresRedeploy' | 'ignored';
@@ -71,31 +88,6 @@ const APP_XML_PARSER = new XMLParser({
 	trimValues: true,
 	isArray: (tagName: string): boolean => tagName === 'module',
 });
-
-// Exact official WebLogic 12.2.1.4 XSD element sequences for <jsp-descriptor> and <container-descriptor>
-const JSP_DESCRIPTOR_BEFORE_PAGE_CHECK = ['keepgenerated', 'package-prefix', 'super-class'];
-const JSP_DESCRIPTOR_AFTER_DEBUG = [
-	'compress-html-template',
-	'optimize-java-expression',
-	'resource-provider-class',
-	'strict-stale-check',
-	'strict-jsp-document-validation',
-	'expression-interceptor',
-	'el-2.2-backward-compatible',
-	'compiler-source-vm',
-	'compiler-target-vm',
-];
-const CONTAINER_DESCRIPTOR_BEFORE_RESOURCE_RELOAD = [
-	'referer-validation',
-	'check-auth-on-forward',
-	'filter-dispatched-requests-enabled',
-	'redirect-content-type',
-	'redirect-content',
-	'redirect-with-absolute-url',
-	'index-directory-enabled',
-	'index-directory-sort-by',
-	'servlet-reload-check-secs',
-];
 
 const DESCRIPTOR_PATTERNS: readonly RegExp[] = [
 	/^WEB-INF\/web\.xml$/i,
@@ -123,205 +115,6 @@ function normalizePathKey(targetPath: string): string {
 export function getExplodedAppDir(workspaceRootDir: string, profileName: string): string {
 	const safeName = profileName.trim().replace(/[^A-Za-z0-9._-]/g, '_') || 'default';
 	return path.resolve(workspaceRootDir, '.jdev-vscode', 'exploded', safeName);
-}
-
-/**
- * Removes `Weblogic-Application-Version` from an exploded copy's MANIFEST.MF
- * so Fast Dev `-nostage` deployment does not collide with side-by-side versioned EAR archives.
- */
-export function stripManifestApplicationVersion(manifestText: string): string {
-	const eol = manifestText.includes('\r\n') ? '\r\n' : '\n';
-	const lines = manifestText.split(/\r?\n/);
-	const kept: string[] = [];
-	let skippingContinuation = false;
-
-	for (const line of lines) {
-		if (skippingContinuation) {
-			if (line.startsWith(' ')) {
-				continue;
-			}
-			skippingContinuation = false;
-		}
-		if (/^Weblogic-Application-Version\s*:/i.test(line)) {
-			skippingContinuation = true;
-			continue;
-		}
-		kept.push(line);
-	}
-
-	const joined = kept.join(eol).replace(/(?:\r?\n)+$/, '');
-	return joined.length > 0 ? `${joined}${eol}` : '';
-}
-
-function insertChildInXsdSequence(
-	blockContent: string,
-	openTag: string,
-	closeTag: string,
-	precedingElementNames: readonly string[],
-	followingElementNames: readonly string[] | undefined,
-	elementXml: string
-): string {
-	const openMatch = new RegExp(`<${openTag}\\b[^>]*>`, 'i').exec(blockContent);
-	const closeIdx = blockContent.toLowerCase().lastIndexOf(`</${closeTag.toLowerCase()}>`);
-	if (!openMatch || closeIdx < 0) {
-		return blockContent;
-	}
-
-	const bodyStart = openMatch.index + openMatch[0].length;
-	const body = blockContent.slice(bodyStart, closeIdx);
-
-	let insertOffset = 0;
-	for (const name of precedingElementNames) {
-		const re = new RegExp(`<${name}\\b[^>]*>[\\s\\S]*?<\\/${name}>|<${name}\\b[^>]*\\/>`, 'gi');
-		let match: RegExpExecArray | null;
-		while ((match = re.exec(body)) !== null) {
-			const end = match.index + match[0].length;
-			if (end > insertOffset) {
-				insertOffset = end;
-			}
-		}
-	}
-
-	if (insertOffset === 0 && followingElementNames) {
-		let earliestFollowing = body.length;
-		for (const name of followingElementNames) {
-			const re = new RegExp(`<${name}\\b`, 'i');
-			const match = re.exec(body);
-			if (match && match.index < earliestFollowing) {
-				earliestFollowing = match.index;
-			}
-		}
-		insertOffset = earliestFollowing;
-	}
-
-	const before = body.slice(0, insertOffset);
-	const after = body.slice(insertOffset);
-	const patchedBody = `${before}\n        ${elementXml}${after.startsWith('\n') ? after : `\n    ${after}`}`;
-	return `${blockContent.slice(0, bodyStart)}${patchedBody}${blockContent.slice(closeIdx)}`;
-}
-
-/**
- * Generates or patches an exploded WAR's `WEB-INF/weblogic.xml` strictly respecting
- * WebLogic 12.2.1.4 XSD element ordering (`jsp-descriptorType` & `container-descriptorType`)
- * so JSP and static asset edits reload within 1 second.
- * NEVER call on tracked source files — only on the exploded copy.
- */
-export function patchWebLogicXmlForDevReload(
-	existingXml?: string,
-	contextRoot?: string
-): string {
-	const cleanContextRoot = normalizeContextRoot(contextRoot);
-
-	if (!existingXml || existingXml.trim().length === 0) {
-		const lines = [
-			'<?xml version="1.0" encoding="UTF-8"?>',
-			'<weblogic-web-app xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"',
-			'                  xsi:schemaLocation="http://xmlns.oracle.com/weblogic/weblogic-web-app http://xmlns.oracle.com/weblogic/weblogic-web-app/1.7/weblogic-web-app.xsd"',
-			'                  xmlns="http://xmlns.oracle.com/weblogic/weblogic-web-app">',
-			'    <jsp-descriptor>',
-			'        <page-check-seconds>1</page-check-seconds>',
-			'        <debug>true</debug>',
-			'    </jsp-descriptor>',
-			'    <container-descriptor>',
-			'        <resource-reload-check-secs>1</resource-reload-check-secs>',
-			'    </container-descriptor>',
-		];
-		if (cleanContextRoot.length > 0) {
-			lines.push(`    <context-root>${cleanContextRoot}</context-root>`);
-		}
-		lines.push('</weblogic-web-app>', '');
-		return lines.join('\n');
-	}
-
-	let result = existingXml;
-	if (!/<\/weblogic-web-app>/i.test(result)) {
-		result = result.replace(
-			/<weblogic-web-app(\b[^>]*?)\s*\/>/i,
-			'<weblogic-web-app$1>\n</weblogic-web-app>'
-		);
-	}
-	if (!/<\/weblogic-web-app>/i.test(result)) {
-		return patchWebLogicXmlForDevReload(undefined, cleanContextRoot);
-	}
-
-	const jspRegex = /<jsp-descriptor\b[^>]*>[\s\S]*?<\/jsp-descriptor>/i;
-	const jspMatch = jspRegex.exec(result);
-	if (jspMatch) {
-		let jspBlock = jspMatch[0];
-		if (/<page-check-seconds\b[^>]*>[\s\S]*?<\/page-check-seconds>/i.test(jspBlock)) {
-			jspBlock = jspBlock.replace(
-				/<page-check-seconds\b[^>]*>[\s\S]*?<\/page-check-seconds>/i,
-				'<page-check-seconds>1</page-check-seconds>'
-			);
-		} else {
-			jspBlock = insertChildInXsdSequence(
-				jspBlock,
-				'jsp-descriptor',
-				'jsp-descriptor',
-				JSP_DESCRIPTOR_BEFORE_PAGE_CHECK,
-				undefined,
-				'<page-check-seconds>1</page-check-seconds>'
-			);
-		}
-
-		if (!/<debug\b[^>]*>[\s\S]*?<\/debug>/i.test(jspBlock)) {
-			jspBlock = insertChildInXsdSequence(
-				jspBlock,
-				'jsp-descriptor',
-				'jsp-descriptor',
-				[],
-				JSP_DESCRIPTOR_AFTER_DEBUG,
-				'<debug>true</debug>'
-			);
-		}
-		result = `${result.slice(0, jspMatch.index)}${jspBlock}${result.slice(jspMatch.index + jspMatch[0].length)}`;
-	} else {
-		const jspFragment = [
-			'    <jsp-descriptor>',
-			'        <page-check-seconds>1</page-check-seconds>',
-			'        <debug>true</debug>',
-			'    </jsp-descriptor>',
-		].join('\n');
-		result = result.replace(/<\/weblogic-web-app>/i, `${jspFragment}\n</weblogic-web-app>`);
-	}
-
-	const containerRegex = /<container-descriptor\b[^>]*>[\s\S]*?<\/container-descriptor>/i;
-	const containerMatch = containerRegex.exec(result);
-	if (containerMatch) {
-		let containerBlock = containerMatch[0];
-		if (
-			/<resource-reload-check-secs\b[^>]*>[\s\S]*?<\/resource-reload-check-secs>/i.test(
-				containerBlock
-			)
-		) {
-			containerBlock = containerBlock.replace(
-				/<resource-reload-check-secs\b[^>]*>[\s\S]*?<\/resource-reload-check-secs>/i,
-				'<resource-reload-check-secs>1</resource-reload-check-secs>'
-			);
-		} else {
-			containerBlock = insertChildInXsdSequence(
-				containerBlock,
-				'container-descriptor',
-				'container-descriptor',
-				CONTAINER_DESCRIPTOR_BEFORE_RESOURCE_RELOAD,
-				undefined,
-				'<resource-reload-check-secs>1</resource-reload-check-secs>'
-			);
-		}
-		result = `${result.slice(0, containerMatch.index)}${containerBlock}${result.slice(containerMatch.index + containerMatch[0].length)}`;
-	} else {
-		const containerFragment = [
-			'    <container-descriptor>',
-			'        <resource-reload-check-secs>1</resource-reload-check-secs>',
-			'    </container-descriptor>',
-		].join('\n');
-		result = result.replace(
-			/<\/weblogic-web-app>/i,
-			`${containerFragment}\n</weblogic-web-app>`
-		);
-	}
-
-	return result;
 }
 
 export function parseApplicationXmlModules(xmlContent: string): ApplicationXmlModules {
@@ -460,6 +253,19 @@ export function prepareExplodedDeployment(
 			}
 		}
 
+		if (request.enableFastSwap) {
+			const wlsAppXmlPath = path.join(resolvedExploded, 'META-INF', 'weblogic-application.xml');
+			const existingWlsApp = fs.existsSync(wlsAppXmlPath)
+				? fs.readFileSync(wlsAppXmlPath, 'utf8')
+				: undefined;
+			fs.mkdirSync(path.dirname(wlsAppXmlPath), { recursive: true });
+			fs.writeFileSync(
+				wlsAppXmlPath,
+				patchWebLogicApplicationXmlForFastSwap(existingWlsApp, true),
+				'utf8'
+			);
+		}
+
 		const appXmlPath = path.join(resolvedExploded, 'META-INF', 'application.xml');
 		const appModules = fs.existsSync(appXmlPath)
 			? parseApplicationXmlModules(fs.readFileSync(appXmlPath, 'utf8'))
@@ -474,7 +280,9 @@ export function prepareExplodedDeployment(
 					projectName: owner.project.name,
 					moduleName: ejbUri,
 					sourceClassesDir: resolveProjectClassesDir(owner.project),
+					jdtBinDir: path.resolve(owner.project.rootDir, DEFAULT_JDT_BIN_DIR),
 					explodedClassesDir: ejbPath,
+					isEjbModule: true,
 				});
 			}
 		}
@@ -506,7 +314,9 @@ export function prepareExplodedDeployment(
 					projectName: owner.project.name,
 					moduleName: webMod.webUri,
 					sourceClassesDir: resolveProjectClassesDir(owner.project),
+					jdtBinDir: path.resolve(owner.project.rootDir, DEFAULT_JDT_BIN_DIR),
 					explodedClassesDir: path.join(warPath, 'WEB-INF', 'classes'),
+					isEjbModule: false,
 				});
 			}
 		}
@@ -534,7 +344,9 @@ export function prepareExplodedDeployment(
 				projectName: ownerProject.name,
 				moduleName: path.basename(resolvedArchive),
 				sourceClassesDir: resolveProjectClassesDir(ownerProject),
+				jdtBinDir: path.resolve(ownerProject.rootDir, DEFAULT_JDT_BIN_DIR),
 				explodedClassesDir: path.join(resolvedExploded, 'WEB-INF', 'classes'),
+				isEjbModule: false,
 			});
 		}
 	}
@@ -548,6 +360,8 @@ export function prepareExplodedDeployment(
 		appName: request.profile.enterpriseAppName || request.profile.name,
 		explodedDir: resolvedExploded,
 		sourceArchivePath: resolvedArchive,
+		assemblyMode: 'archive',
+		fastSwapEnabled: request.enableFastSwap === true,
 		createdAt: now,
 		lastWebSyncAt: now,
 		lastJavaSyncAt: now,
@@ -745,39 +559,9 @@ export function hasJavaFilesModifiedSince(
 	workspace: JDeveloperWorkspace,
 	sinceMs: number
 ): boolean {
-	const checkDir = (dirPath: string): boolean => {
-		let entries: fs.Dirent[];
-		try {
-			entries = fs.readdirSync(dirPath, { withFileTypes: true });
-		} catch {
-			return false;
-		}
-		for (const entry of entries) {
-			if (entry.name.startsWith('.')) {
-				continue;
-			}
-			const full = path.join(dirPath, entry.name);
-			if (entry.isDirectory()) {
-				if (checkDir(full)) {
-					return true;
-				}
-			} else if (entry.isFile() && entry.name.toLowerCase().endsWith('.java')) {
-				try {
-					if (fs.statSync(full).mtimeMs > sinceMs) {
-						return true;
-					}
-				} catch {
-					// Ignore unreadable file
-				}
-			}
-		}
-		return false;
-	};
-
 	for (const project of workspace.projects) {
 		for (const srcPath of project.sourcePaths) {
-			const resolvedSrc = path.resolve(project.rootDir, srcPath);
-			if (checkDir(resolvedSrc)) {
+			if (getLatestFileMtimeMs(path.resolve(project.rootDir, srcPath), '.java') > sinceMs) {
 				return true;
 			}
 		}

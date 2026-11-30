@@ -178,8 +178,12 @@ export class WebLogicServerService implements vscode.Disposable {
 		return this.lifecycleService.openAdminConsole(domain);
 	}
 
-	async listDeployedApps(domain?: WebLogicDomainProfile, silent = false): Promise<string[]> {
-		return this.deployerService.listDeployedApps(domain, silent);
+	async listDeployedApps(
+		domain?: WebLogicDomainProfile,
+		silent = false,
+		explicitCreds?: { username: string; password: string }
+	): Promise<string[]> {
+		return this.deployerService.listDeployedApps(domain, silent, explicitCreds);
 	}
 
 	async deployArchiveToWebLogic(options: {
@@ -204,9 +208,23 @@ export class WebLogicServerService implements vscode.Disposable {
 		domain: WebLogicDomainProfile,
 		appName: string,
 		appVersion?: string,
-		explicitCreds?: { username: string; password: string }
+		explicitCreds?: { username: string; password: string },
+		options?: { allVersions?: boolean }
 	): Promise<boolean> {
-		return this.deployerService.undeployAppSilent(domain, appName, appVersion, explicitCreds);
+		return this.deployerService.undeployAppSilent(
+			domain,
+			appName,
+			appVersion,
+			explicitCreds,
+			options
+		);
+	}
+
+	async undeployMatchingAppBeforeCleanup(
+		domain: WebLogicDomainProfile,
+		appName: string
+	): Promise<boolean> {
+		return this.deployerService.undeployMatchingAppBeforeCleanup(domain, appName);
 	}
 
 	async deployExplodedToWebLogic(options: {

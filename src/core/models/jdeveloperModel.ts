@@ -59,5 +59,6 @@ export interface JDeveloperDeploymentProfile {
 	archivePath?: string;
 	enterpriseAppName?: string;
 	contextRoot?: string;
+	hasCustomDeployFilters?: boolean;
 	dependencies?: JDeveloperDeploymentProfileDependency[];
 }

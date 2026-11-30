@@ -61,6 +61,52 @@ export function isAlreadyDeployedError(output: string): boolean {
 }
 
 /**
+ * Identifies WebLogic deployment failures caused by a conflicting existing deployment
+ * of the target application (version mismatch, staging-mode mismatch, source-path mismatch,
+ * archived vs exploded mismatch, or stuck invalid state) where undeploying the matching
+ * app and retrying `-deploy` can safely recover.
+ * Excludes auth failures, edit locks, connectivity failures, and runtime app exceptions.
+ */
+export function isExistingDeploymentConflictError(output: string): boolean {
+	if (!output || output.trim().length === 0) {
+		return false;
+	}
+	if (
+		isWebLogicAuthError(output) ||
+		/\[Deployer:149163\]|\bedit\s+lock\b|\block\s+is\s+owned\b/i.test(output) ||
+		/\b(?:Connection\s+refused|Destination\s+unreachable|Unable\s+to\s+connect|ConnectException|UnknownHostException)\b/i.test(
+			output
+		) ||
+		/\b(?:ClassNotFoundException|NoClassDefFoundError|NoSuchMethodError|UnsupportedClassVersionError|SQLException|NamingException|NameNotFoundException|NameAlreadyBoundException|LinkException)\b/i.test(
+			output
+		) ||
+		/\bpreviously\s+bound\s+from\s+another\s+application\b/i.test(output)
+	) {
+		return false;
+	}
+
+	return (
+		extractPreviouslyDeployedVersion(output) !== undefined ||
+		/\[Deployer:(?:149080|149082|149164)\]/i.test(output) ||
+		isAlreadyDeployedError(output) ||
+		/\bcannot\s+change\s+(?:the\s+)?staging\s+mode\b/i.test(output) ||
+		/\bstaging\s+mode\b.*\b(?:cannot|differ|mismatch|incompatible)\b/i.test(output) ||
+		/\bsource\s*(?:path|location)?\b.*\b(?:mismatch|does\s+not\s+match|cannot\s+be\s+changed|differs)\b/i.test(
+			output
+		) ||
+		/\bcannot\s+(?:redeploy|deploy)\b.*\b(?:archived|archive|exploded|directory|version)\b/i.test(
+			output
+		) ||
+		/\b(?:not\s+in\s+a\s+valid\s+state|invalid\s+state|cannot\s+be\s+redeployed|unable\s+to\s+redeploy)\b/i.test(
+			output
+		) ||
+		/\bapplication\s+["']?[^"'\r\n]+["']?\s+(?:is\s+)?currently\s+(?:in\s+)?(?:state\s+)?(?:PREPARED|FAILED|NEW|ADMIN)\b/i.test(
+			output
+		)
+	);
+}
+
+/**
  * Splits a WebLogic deployment entry such as `CFS#20261105_v1` or
  * `CFS [Version=20261105_v1]` into its base application name and optional version.
  */
@@ -121,6 +167,18 @@ function truncateErrorSummary(line: string, maxLen = 220): string {
 	return line.length > maxLen ? `${line.slice(0, maxLen - 3)}...` : line;
 }
 
+function isInformationalDeployerLine(line: string): boolean {
+	return (
+		/^weblogic\.Deployer\s+invoked\s+with\s+options:/i.test(line) ||
+		/^Java\s+HotSpot/i.test(line) ||
+		/^\[jvm-warning\]/i.test(line) ||
+		/^<[^>]+>\s*<(?:Info|Notice)>/i.test(line) ||
+		/^Task\s+\d+\s+(?:initiated|failed):/i.test(line) ||
+		/\[Deployer:(?:149023|149026|149074|149191|149192)\]/i.test(line) ||
+		/^Target\s+state:.*(?:completed|initiated)\b/i.test(line)
+	);
+}
+
 /**
  * Extracts a concise single-line summary of the root error from WebLogic/WLST output.
  */
@@ -132,21 +190,54 @@ export function extractWebLogicErrorSummary(output: string): string | undefined 
 		.split(/\r?\n/)
 		.map((raw) => maskSensitiveLogLine(raw.trim()))
 		.filter((line) => line.length > 0);
+	const candidateLines = lines.filter((line) => !isInformationalDeployerLine(line));
 
-	const matchers: readonly ((line: string) => boolean)[] = [
-		(line) => /\[Deployer:\d+\]/i.test(line),
-		(line) => isWebLogicAuthError(line),
+	const authHit = candidateLines.find((line) => isWebLogicAuthError(line));
+	if (authHit) {
+		return truncateErrorSummary(authHit);
+	}
+
+	for (let i = candidateLines.length - 1; i >= 0; i--) {
+		if (/^Caused\s+by:\s*.+/i.test(candidateLines[i])) {
+			return truncateErrorSummary(candidateLines[i]);
+		}
+	}
+
+	const secondaryMatchers: readonly ((line: string) => boolean)[] = [
 		(line) =>
-			/\b(?:WLSTException|Unable\s+to\s+connect|NameNotFoundException|DeploymentException|ModuleException|Connection\s+refused|Destination\s+unreachable)\b/i.test(
+			/\b(?:ClassNotFoundException|NoClassDefFoundError|NoSuchMethodError|UnsupportedClassVersionError|NameNotFoundException|NamingException|SQLException|WLSTException)\b/i.test(
 				line
 			),
-		(line) => /^(?:ERROR:|Exception\b)/i.test(line),
+		(line) => /\[Deployer:(?!149023\b|149026\b|149074\b|149191\b|149192\b)\d+\]/i.test(line),
+		(line) => /\b(?:DeploymentException|ModuleException|ManagementException)\b/i.test(line),
+		(line) =>
+			/\b(?:Unable\s+to\s+connect|Connection\s+refused|Destination\s+unreachable)\b/i.test(
+				line
+			) || /^Target\s+state:.*\bfailed\b/i.test(line),
+		(line) =>
+			/^(?:ERROR:|Error:|Exception\b|[a-z][a-z0-9_.]*\.[A-Za-z0-9_$]*(?:Exception|Error)\b)/i.test(
+				line
+			),
 	];
 
-	for (const matcher of matchers) {
-		const hit = lines.find(matcher);
+	for (const matcher of secondaryMatchers) {
+		const hit = candidateLines.find(matcher);
 		if (hit) {
 			return truncateErrorSummary(hit);
+		}
+	}
+
+	for (let i = candidateLines.length - 1; i >= 0; i--) {
+		const line = candidateLines[i];
+		if (/^at\s+/.test(line) || /^\.\.\.\s+\d+\s+more\b/.test(line)) {
+			continue;
+		}
+		return truncateErrorSummary(line);
+	}
+
+	for (let i = lines.length - 1; i >= 0; i--) {
+		if (/^Task\s+\d+\s+failed:/i.test(lines[i])) {
+			return truncateErrorSummary(lines[i]);
 		}
 	}
 

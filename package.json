@@ -285,6 +285,12 @@
         "title": "Rebuild & Redeploy Exploded App",
         "category": "JDeveloper",
         "icon": "$(refresh)"
+      },
+      {
+        "command": "jdeveloper.redeploySyncedClasses",
+        "title": "Redeploy Synced Classes",
+        "category": "JDeveloper",
+        "icon": "$(sync)"
       }
     ],
     "taskDefinitions": [
@@ -611,6 +617,21 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically sync saved JSP, HTML, JS, CSS, and static web assets to the active exploded WebLogic deployment on save."
+        },
+        "jdeveloper.directExplodedAssembly": {
+          "type": "boolean",
+          "default": true,
+          "description": "Directly assemble and diff-update exploded EAR/WAR deployments from workspace sources and libraries without running ojdeploy64 zip/unzip."
+        },
+        "jdeveloper.liveClassSync": {
+          "type": "boolean",
+          "default": true,
+          "description": "Silently sync compiled Java .class files from redhat.java (.jdev-vscode/bin) to the active exploded deployment and skip ojmake64 when fresh."
+        },
+        "jdeveloper.weblogicFastSwap": {
+          "type": "boolean",
+          "default": false,
+          "description": "Opt-in: inject <fast-swap> into the exploded copy's weblogic-application.xml. Not recommended for EJB 2.x or JPA EclipseLink weaving."
         }
       }
     }

@@ -278,6 +278,32 @@ export function parseDeploymentProfiles(
 			profile.dependencies = dependencies;
 		}
 
+		const fileGroupsHash = getHash(def, 'fileGroups');
+		const groups = getHashes(getList(fileGroupsHash, 'groups'));
+		let hasCustomDeployFilters = false;
+		for (const group of groups) {
+			if (
+				getStrings(getList(group, 'selectedLibraries')).length > 0 ||
+				getStrings(getList(group, 'unselectedLibraries')).length > 0
+			) {
+				hasCustomDeployFilters = true;
+				break;
+			}
+			const rules = getHashes(getList(getHash(group, 'filters'), 'rules'));
+			for (const rule of rules) {
+				if (getValue(rule, 'type') !== '0' || getValue(rule, 'pattern') !== '**') {
+					hasCustomDeployFilters = true;
+					break;
+				}
+			}
+			if (hasCustomDeployFilters) {
+				break;
+			}
+		}
+		if (hasCustomDeployFilters) {
+			profile.hasCustomDeployFilters = true;
+		}
+
 		profiles.push(profile);
 	}
 

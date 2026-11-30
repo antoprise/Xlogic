@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { ServersTreeDataProvider } from '../providers/serversTreeDataProvider';
+import { LiveClassSyncService } from '../services/liveClassSyncService';
 import { LiveWebSyncService } from '../services/liveWebSyncService';
 import { RunDebugService } from '../services/runDebugService';
 import { CommandTargetArg } from './projectCommands';
@@ -7,6 +8,7 @@ import { CommandTargetArg } from './projectCommands';
 export interface RunDebugCommandDependencies {
 	runDebugService: RunDebugService;
 	liveWebSyncService: LiveWebSyncService;
+	liveClassSyncService: LiveClassSyncService;
 	serversProvider: ServersTreeDataProvider;
 }
 
@@ -16,7 +18,7 @@ export interface RunDebugCommandDependencies {
 export function registerRunDebugCommands(
 	deps: RunDebugCommandDependencies
 ): vscode.Disposable[] {
-	const { runDebugService, liveWebSyncService, serversProvider } = deps;
+	const { runDebugService, liveWebSyncService, liveClassSyncService, serversProvider } = deps;
 
 	return [
 		vscode.commands.registerCommand(
@@ -77,5 +79,10 @@ export function registerRunDebugCommands(
 				serversProvider.refresh();
 			}
 		),
+
+		vscode.commands.registerCommand('jdeveloper.redeploySyncedClasses', async () => {
+			await liveClassSyncService.redeploySyncedClasses();
+			serversProvider.refresh();
+		}),
 	];
 }

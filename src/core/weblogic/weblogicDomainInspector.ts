@@ -10,6 +10,7 @@ export interface WebLogicAppDeployment {
 	moduleType?: string;
 	target?: string;
 	sourcePath?: string;
+	stagingMode?: string;
 }
 
 export interface WebLogicDataSource {
@@ -214,6 +215,7 @@ export function parseWebLogicConfigXml(
 		const moduleType = readStringField(rawApp, 'module-type');
 		const target = readStringField(rawApp, 'target');
 		const sourcePath = readStringField(rawApp, 'source-path');
+		const stagingMode = readStringField(rawApp, 'staging-mode');
 		if (moduleType) {
 			app.moduleType = moduleType;
 		}
@@ -222,6 +224,9 @@ export function parseWebLogicConfigXml(
 		}
 		if (sourcePath) {
 			app.sourcePath = sourcePath;
+		}
+		if (stagingMode) {
+			app.stagingMode = stagingMode;
 		}
 		apps.push(app);
 	}
@@ -263,6 +268,22 @@ export function parseWebLogicConfigXml(
 		result.sslListenPort = sslListenPort;
 	}
 	return result;
+}
+
+/**
+ * Re-reads `<app-deployment>` entries directly from `config/config.xml` on disk
+ * so pre-deploy checks reflect deployments performed after domain discovery.
+ */
+export function readCurrentDomainApps(configXmlPath: string): WebLogicAppDeployment[] {
+	if (!configXmlPath || !isFile(configXmlPath)) {
+		return [];
+	}
+	try {
+		const xmlContent = fs.readFileSync(configXmlPath, 'utf8');
+		return parseWebLogicConfigXml(xmlContent).apps;
+	} catch {
+		return [];
+	}
 }
 
 function buildDisplayLabel(

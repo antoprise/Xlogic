@@ -2,7 +2,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { normalizeCliPath } from '../deploy/ojdeployCommandBuilder';
 import { resolveOracleHomes } from '../libraries/oracleLibraryResolver';
-import { WebLogicDomainProfile } from './weblogicDomainInspector';
+import {
+	WebLogicAppDeployment,
+	WebLogicDomainProfile,
+} from './weblogicDomainInspector';
+import { parseVersionedAppReference } from './weblogicOutputParser';
 
 export type WebLogicDeployerAction = 'deploy' | 'redeploy' | 'undeploy' | 'listapps';
 
@@ -42,6 +46,7 @@ export interface WebLogicDeployerCommandRequest {
 	action: WebLogicDeployerAction;
 	appName?: string;
 	appVersion?: string;
+	allVersions?: boolean;
 	targetServer?: string;
 	archivePath?: string;
 	verbose?: boolean;
@@ -273,9 +278,6 @@ export function buildWebLogicDeployerCommand(
 		if (request.targetServer && request.targetServer.trim().length > 0) {
 			args.push('-targets', request.targetServer.trim());
 		}
-		if (request.nostage) {
-			args.push('-nostage');
-		}
 		if (request.upload) {
 			args.push('-upload');
 		}
@@ -286,7 +288,9 @@ export function buildWebLogicDeployerCommand(
 		}
 		args.push('-undeploy', '-name', appName);
 		const appVersion = (request.appVersion ?? '').trim();
-		if (appVersion.length > 0) {
+		if (request.allVersions) {
+			args.push('-allversions');
+		} else if (appVersion.length > 0) {
 			args.push('-appversion', appVersion);
 		}
 		if (request.targetServer && request.targetServer.trim().length > 0) {
@@ -313,10 +317,193 @@ export function buildWebLogicDeployerCommand(
 	};
 }
 
+export interface DeploymentMatchResult {
+	matches: boolean;
+	hasAnyExisting: boolean;
+	reason?: string;
+	existingEntries: WebLogicAppDeployment[];
+}
+
+function normalizeComparablePath(
+	rawPath: string,
+	domainHome: string | undefined,
+	platform: NodeJS.Platform = process.platform
+): string {
+	const trimmed = rawPath.trim();
+	if (platform === 'win32') {
+		const backslashed = trimmed.replace(/\//g, '\\');
+		const resolved =
+			domainHome && !path.win32.isAbsolute(backslashed)
+				? path.win32.resolve(domainHome.replace(/\//g, '\\'), backslashed)
+				: normalizeCliPath(backslashed, 'win32');
+		const stripped = /^[a-zA-Z]:\\$/.test(resolved) ? resolved : resolved.replace(/\\+$/, '');
+		return stripped.toLowerCase();
+	}
+	const resolved =
+		domainHome && !path.posix.isAbsolute(trimmed)
+			? path.posix.resolve(domainHome, trimmed)
+			: path.posix.normalize(path.posix.resolve(trimmed));
+	return resolved === '/' ? resolved : resolved.replace(/\/+$/, '');
+}
+
+function findMatchingDeployments(
+	appName: string,
+	configApps: readonly WebLogicAppDeployment[],
+	liveApps: readonly string[]
+): {
+	hasAnyExisting: boolean;
+	matchingConfig: WebLogicAppDeployment[];
+	hasVersioned: boolean;
+} {
+	const lowerApp = appName.trim().toLowerCase();
+	const matchingConfig = configApps.filter(
+		(app) => parseVersionedAppReference(app.name).name.toLowerCase() === lowerApp
+	);
+	const matchingLive = liveApps.filter(
+		(entry) => parseVersionedAppReference(entry).name.toLowerCase() === lowerApp
+	);
+	const hasAnyExisting = matchingConfig.length > 0 || matchingLive.length > 0;
+	const hasVersioned =
+		matchingConfig.some((app) => Boolean(parseVersionedAppReference(app.name).appVersion)) ||
+		matchingLive.some((entry) => Boolean(parseVersionedAppReference(entry).appVersion));
+	return { hasAnyExisting, matchingConfig, hasVersioned };
+}
+
+function matchExistingDeploymentSource(options: {
+	appName: string;
+	targetSourcePath: string;
+	configApps: readonly WebLogicAppDeployment[];
+	liveApps?: readonly string[];
+	domainHome?: string;
+	expectedStagingMode?: string;
+	platform?: NodeJS.Platform;
+}): DeploymentMatchResult {
+	const platform = options.platform ?? process.platform;
+	const { hasAnyExisting, matchingConfig, hasVersioned } = findMatchingDeployments(
+		options.appName,
+		options.configApps,
+		options.liveApps ?? []
+	);
+	if (hasVersioned) {
+		return {
+			matches: false,
+			hasAnyExisting,
+			reason: 'existing versioned deployment detected',
+			existingEntries: matchingConfig,
+		};
+	}
+	if (matchingConfig.length === 0) {
+		return {
+			matches: false,
+			hasAnyExisting,
+			reason: 'application not registered in config.xml',
+			existingEntries: [],
+		};
+	}
+	if (matchingConfig.length > 1) {
+		return {
+			matches: false,
+			hasAnyExisting,
+			reason: 'multiple existing deployments found',
+			existingEntries: matchingConfig,
+		};
+	}
+
+	const existing = matchingConfig[0];
+	if (!existing.sourcePath) {
+		return {
+			matches: false,
+			hasAnyExisting,
+			reason: 'source-path mismatch (missing source-path)',
+			existingEntries: matchingConfig,
+		};
+	}
+
+	const existingSourceKey = normalizeComparablePath(
+		existing.sourcePath,
+		options.domainHome,
+		platform
+	);
+	const targetSourceKey = normalizeComparablePath(options.targetSourcePath, undefined, platform);
+	if (existingSourceKey !== targetSourceKey) {
+		return {
+			matches: false,
+			hasAnyExisting,
+			reason: `source-path mismatch (existing: "${existing.sourcePath}")`,
+			existingEntries: matchingConfig,
+		};
+	}
+
+	if (
+		options.expectedStagingMode &&
+		existing.stagingMode &&
+		existing.stagingMode.trim().toLowerCase() !== options.expectedStagingMode.toLowerCase()
+	) {
+		return {
+			matches: false,
+			hasAnyExisting,
+			reason: `staging-mode mismatch (existing: "${existing.stagingMode}", expected: "${options.expectedStagingMode}")`,
+			existingEntries: matchingConfig,
+		};
+	}
+
+	return {
+		matches: true,
+		hasAnyExisting,
+		existingEntries: matchingConfig,
+	};
+}
+
+/**
+ * Checks whether the domain's live/config deployment for `appName` matches the target
+ * unversioned exploded directory with `nostage` mode so `-redeploy` is safe.
+ */
+export function matchesExistingExplodedDeployment(options: {
+	appName: string;
+	explodedDir: string;
+	configApps: readonly WebLogicAppDeployment[];
+	liveApps?: readonly string[];
+	domainHome?: string;
+	platform?: NodeJS.Platform;
+}): DeploymentMatchResult {
+	return matchExistingDeploymentSource({
+		appName: options.appName,
+		targetSourcePath: options.explodedDir,
+		configApps: options.configApps,
+		liveApps: options.liveApps,
+		domainHome: options.domainHome,
+		expectedStagingMode: 'nostage',
+		platform: options.platform,
+	});
+}
+
+/**
+ * Checks whether the domain's live/config deployment for `appName` matches the target
+ * unversioned archive path so `-redeploy` is safe.
+ */
+export function matchesExistingArchiveDeployment(options: {
+	appName: string;
+	archivePath: string;
+	configApps: readonly WebLogicAppDeployment[];
+	liveApps?: readonly string[];
+	domainHome?: string;
+	platform?: NodeJS.Platform;
+}): DeploymentMatchResult {
+	return matchExistingDeploymentSource({
+		appName: options.appName,
+		targetSourcePath: options.archivePath,
+		configApps: options.configApps,
+		liveApps: options.liveApps,
+		domainHome: options.domainHome,
+		platform: options.platform,
+	});
+}
+
 export {
 	extractPreviouslyDeployedVersion,
 	extractWebLogicErrorSummary,
 	isAlreadyDeployedError,
+	isExistingDeploymentConflictError,
 	isWebLogicAuthError,
 	maskSensitiveArgs,
 	maskSensitiveLogLine,

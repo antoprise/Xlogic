@@ -14,6 +14,7 @@ import { ApplicationDiscoveryService } from './services/applicationDiscoveryServ
 import { BuildService } from './services/buildService';
 import { DeploymentService } from './services/deploymentService';
 import { JavaProjectAdapterService } from './services/javaProjectAdapterService';
+import { LiveClassSyncService } from './services/liveClassSyncService';
 import { LiveWebSyncService } from './services/liveWebSyncService';
 import { OracleCliLock } from './services/oracleCliSupport';
 import { RunDebugService } from './services/runDebugService';
@@ -59,6 +60,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		deploymentService
 	);
 	const liveWebSyncService = new LiveWebSyncService(outputChannel);
+	const liveClassSyncService = new LiveClassSyncService(outputChannel);
 	const runDebugService = new RunDebugService(
 		outputChannel,
 		context.workspaceState,
@@ -66,7 +68,8 @@ export function activate(context: vscode.ExtensionContext): void {
 		buildService,
 		deploymentService,
 		weblogicService,
-		liveWebSyncService
+		liveWebSyncService,
+		liveClassSyncService
 	);
 
 	const applicationsProvider = new ApplicationsTreeDataProvider(discoveryService);
@@ -96,6 +99,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		deploymentService,
 		weblogicService,
 		liveWebSyncService,
+		liveClassSyncService,
 		applicationsProvider,
 		vscode.window.registerTreeDataProvider('jdeveloper.applications', applicationsProvider),
 		buildTasksProvider,
@@ -129,6 +133,7 @@ export function activate(context: vscode.ExtensionContext): void {
 		...registerRunDebugCommands({
 			runDebugService,
 			liveWebSyncService,
+			liveClassSyncService,
 			serversProvider,
 		})
 	);

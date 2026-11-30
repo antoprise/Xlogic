@@ -5,12 +5,14 @@ import * as vscode from 'vscode';
 import { isIgnorableJvmWarning } from '../core/build/ojmakeOutputParser';
 import {
 	buildWebLogicDeployerCommand,
+	matchesExistingArchiveDeployment,
+	matchesExistingExplodedDeployment,
 	resolveWebLogicJar,
 } from '../core/weblogic/weblogicCommandBuilder';
 import {
 	extractPreviouslyDeployedVersion,
 	extractWebLogicErrorSummary,
-	isAlreadyDeployedError,
+	isExistingDeploymentConflictError,
 	isWebLogicAuthError,
 	maskSensitiveArgs,
 	maskSensitiveLogLine,
@@ -18,7 +20,10 @@ import {
 	parseVersionedAppReference,
 	VersionedAppReference,
 } from '../core/weblogic/weblogicOutputParser';
-import { WebLogicDomainProfile } from '../core/weblogic/weblogicDomainInspector';
+import {
+	readCurrentDomainApps,
+	WebLogicDomainProfile,
+} from '../core/weblogic/weblogicDomainInspector';
 import { killProcessTree, validateJava8Home } from './oracleCliSupport';
 import {
 	WebLogicCredentials,
@@ -55,7 +60,11 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		this.liveAppsByDomain.delete(domainId);
 	}
 
-	async listDeployedApps(domain?: WebLogicDomainProfile, silent = false): Promise<string[]> {
+	async listDeployedApps(
+		domain?: WebLogicDomainProfile,
+		silent = false,
+		explicitCreds?: WebLogicCredentials
+	): Promise<string[]> {
 		const target = await this.lifecycleService.resolveDomain(domain, !silent);
 		if (!target) {
 			return [];
@@ -73,9 +82,11 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		}
 
 		const adminUrl = this.lifecycleService.getEffectiveAdminUrl(target);
-		const creds = silent
-			? await this.credentialsService.getStoredCredentials(target)
-			: await this.credentialsService.resolveCredentials(target, adminUrl, false);
+		const creds =
+			explicitCreds ??
+			(silent
+				? await this.credentialsService.getStoredCredentials(target)
+				: await this.credentialsService.resolveCredentials(target, adminUrl, false));
 		if (!creds) {
 			return [];
 		}
@@ -221,11 +232,15 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		const appName =
 			(options.appName ?? '').trim() ||
 			path.basename(archivePath, path.extname(archivePath));
-		const liveApps = this.liveAppsByDomain.get(target.id);
-		const alreadyDeployed =
-			options.redeploy === true ||
-			(liveApps !== undefined && liveApps.includes(appName)) ||
-			target.apps.some((a) => a.name === appName);
+		const liveApps = await this.listDeployedApps(target, true, creds);
+		const configApps = readCurrentDomainApps(target.configXmlPath);
+		const archiveMatch = matchesExistingArchiveDeployment({
+			appName,
+			archivePath,
+			configApps,
+			liveApps,
+			domainHome: target.domainHome,
+		});
 
 		const runAction = async (action: 'deploy' | 'redeploy') => {
 			const spec = buildWebLogicDeployerCommand({
@@ -253,22 +268,52 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		};
 
 		const startTime = Date.now();
-		let activeAction: 'deploy' | 'redeploy' = alreadyDeployed ? 'redeploy' : 'deploy';
+		let activeAction: 'deploy' | 'redeploy';
+		if (archiveMatch.hasAnyExisting) {
+			if (archiveMatch.matches) {
+				activeAction = 'redeploy';
+			} else {
+				const mismatchReason = archiveMatch.reason ?? 'existing deployment mismatch';
+				logLine(
+					this.jdevOutputChannel,
+					`[WebLogic] Switching from -redeploy to clean undeploy + -deploy for "${appName}" (${mismatchReason}).`
+				);
+				await this.undeployMatchingApp(target, appName, creds, mismatchReason);
+				activeAction = 'deploy';
+			}
+		} else {
+			activeAction = options.redeploy === true ? 'redeploy' : 'deploy';
+		}
+
 		let result = await runAction(activeAction);
 
+		// One-time scoped auto-recovery when an existing deployment conflict blocks deploy/redeploy
 		if (
-			activeAction === 'deploy' &&
 			result.exitCode !== 0 &&
 			!result.cancelled &&
 			!result.spawnError &&
-			isAlreadyDeployedError(result.combinedOutput)
+			isExistingDeploymentConflictError(result.combinedOutput)
 		) {
+			const prevVersion = extractPreviouslyDeployedVersion(result.combinedOutput);
+			const versionNote = prevVersion ? ` (version "${prevVersion}")` : '';
 			logLine(
 				this.jdevOutputChannel,
-				`[WebLogic] Application "${appName}" already exists on ${target.adminServerName}; retrying with -redeploy...`
+				`[WebLogic] Existing deployment conflict detected for "${appName}"${versionNote}; undeploying "${appName}" and retrying clean -deploy once...`
 			);
-			activeAction = 'redeploy';
-			result = await runAction('redeploy');
+			const recovered = await this.undeployMatchingApp(
+				target,
+				appName,
+				creds,
+				'existing deployment conflict auto-recovery',
+				{
+					extraVersions: prevVersion ? [prevVersion] : undefined,
+					forceIfUnlisted: true,
+				}
+			);
+			if (recovered) {
+				activeAction = 'deploy';
+				result = await runAction('deploy');
+			}
 		}
 
 		const elapsedSec = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -482,7 +527,8 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		domain: WebLogicDomainProfile,
 		appName: string,
 		appVersion?: string,
-		explicitCreds?: WebLogicCredentials
+		explicitCreds?: WebLogicCredentials,
+		options?: { allVersions?: boolean }
 	): Promise<boolean> {
 		await this.lifecycleService.probeAllDomainPorts();
 		const status = this.lifecycleService.getServerStatus(domain);
@@ -499,29 +545,61 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		const parsed = parseVersionedAppReference(appName);
 		const targetName = parsed.name;
 		const targetVersion = appVersion?.trim() || parsed.appVersion;
+		const adminUrl = this.lifecycleService.getEffectiveAdminUrl(domain);
 
-		const spec = buildWebLogicDeployerCommand({
-			javaHome: prereqs.javaHome,
-			weblogicJarPath: prereqs.weblogicJarPath,
-			adminUrl: this.lifecycleService.getEffectiveAdminUrl(domain),
-			username: creds.username,
-			password: creds.password,
-			action: 'undeploy',
-			appName: targetName,
-			appVersion: targetVersion,
-			targetServer: domain.adminServerName,
-			verbose: true,
-		});
+		const runUndeployAttempt = async (
+			targetServer: string | undefined,
+			allVersions: boolean
+		) => {
+			const spec = buildWebLogicDeployerCommand({
+				javaHome: prereqs.javaHome,
+				weblogicJarPath: prereqs.weblogicJarPath,
+				adminUrl,
+				username: creds.username,
+				password: creds.password,
+				action: 'undeploy',
+				appName: targetName,
+				appVersion: allVersions ? undefined : targetVersion,
+				allVersions,
+				targetServer,
+				verbose: true,
+			});
 
-		const versionNote = targetVersion ? ` (version "${targetVersion}")` : '';
-		this.jdevOutputChannel.show(true);
-		logLine(
-			this.jdevOutputChannel,
-			`[WebLogic] Undeploying "${targetName}"${versionNote} from ${domain.adminServerName}...`
-		);
-		logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
+			const versionNote = allVersions
+				? ' (all versions)'
+				: targetVersion
+					? ` (version "${targetVersion}")`
+					: '';
+			const scopeNote = targetServer ? ` from ${targetServer}` : ' (untargeted fallback)';
+			this.jdevOutputChannel.show(true);
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] Undeploying "${targetName}"${versionNote}${scopeNote}...`
+			);
+			logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
+			return this.runDeployerProcess(spec, true, false);
+		};
 
-		const result = await this.runDeployerProcess(spec, true, false);
+		const initialAllVersions = options?.allVersions === true;
+		let result = await runUndeployAttempt(domain.adminServerName, initialAllVersions);
+
+		if (
+			result.exitCode !== 0 &&
+			!result.cancelled &&
+			!result.spawnError &&
+			!isWebLogicAuthError(result.combinedOutput)
+		) {
+			const summary = extractWebLogicErrorSummary(result.combinedOutput);
+			logLine(
+				this.jdevOutputChannel,
+				`[WARN] [WebLogic] Targeted undeploy of "${targetName}" failed (${summary ?? `exit code ${result.exitCode ?? 'null'}`}); retrying untargeted -undeploy...`
+			);
+			const retryAllVersions =
+				initialAllVersions ||
+				(!targetVersion && /\b(?:multi|version)/i.test(result.combinedOutput));
+			result = await runUndeployAttempt(undefined, retryAllVersions);
+		}
+
 		if (result.exitCode === 0) {
 			const current = this.liveAppsByDomain.get(domain.id);
 			if (current) {
@@ -532,7 +610,7 @@ export class WebLogicDeployerService implements vscode.Disposable {
 						if (ref.name.toLowerCase() !== targetName.toLowerCase()) {
 							return true;
 						}
-						if (targetVersion && ref.appVersion) {
+						if (!initialAllVersions && targetVersion && ref.appVersion) {
 							return ref.appVersion.toLowerCase() !== targetVersion.toLowerCase();
 						}
 						return false;
@@ -542,7 +620,94 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			}
 			return true;
 		}
+
+		if (!result.cancelled) {
+			const summary = extractWebLogicErrorSummary(result.combinedOutput);
+			logLine(
+				this.jdevOutputChannel,
+				`[WARN] [WebLogic] Undeploy of "${targetName}" did not succeed (exit code: ${result.exitCode ?? 'null'}${summary ? `: ${summary}` : ''}).`
+			);
+		}
 		return false;
+	}
+
+	private async undeployMatchingApp(
+		domain: WebLogicDomainProfile,
+		appName: string,
+		creds: WebLogicCredentials,
+		reason: string,
+		options?: { extraVersions?: readonly string[]; forceIfUnlisted?: boolean }
+	): Promise<boolean> {
+		const lowerApp = appName.trim().toLowerCase();
+		const liveApps = await this.listDeployedApps(domain, true, creds);
+		const configApps = readCurrentDomainApps(domain.configXmlPath);
+
+		const conflicts = new Map<string, VersionedAppReference>();
+		const addCandidate = (rawEntry: string, explicitVer?: string): void => {
+			const parsed = parseVersionedAppReference(rawEntry);
+			if (parsed.name.toLowerCase() !== lowerApp) {
+				return;
+			}
+			const ver = explicitVer?.trim() || parsed.appVersion;
+			const dedupeKey = `${lowerApp}#${(ver ?? '').toLowerCase()}`;
+			if (!conflicts.has(dedupeKey)) {
+				conflicts.set(dedupeKey, ver ? { name: parsed.name, appVersion: ver } : { name: parsed.name });
+			}
+		};
+
+		for (const entry of liveApps) {
+			addCandidate(entry);
+		}
+		for (const cfgApp of configApps) {
+			addCandidate(cfgApp.name);
+		}
+		for (const extraVer of options?.extraVersions ?? []) {
+			if (extraVer.trim().length > 0) {
+				addCandidate(appName, extraVer);
+			}
+		}
+
+		if (conflicts.size === 0) {
+			if (!options?.forceIfUnlisted) {
+				return true;
+			}
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] Attempting fallback undeploy of "${appName}" (${reason})...`
+			);
+			return this.undeployAppSilent(domain, appName, undefined, creds);
+		}
+
+		let anySucceeded = false;
+		for (const conflict of conflicts.values()) {
+			const versionNote = conflict.appVersion ? ` (version "${conflict.appVersion}")` : '';
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] Removing existing deployment "${conflict.name}"${versionNote} (${reason})...`
+			);
+			const ok = await this.undeployAppSilent(domain, conflict.name, conflict.appVersion, creds);
+			if (ok) {
+				anySucceeded = true;
+			}
+		}
+		return anySucceeded;
+	}
+
+	async undeployMatchingAppBeforeCleanup(
+		domain: WebLogicDomainProfile,
+		appName: string
+	): Promise<boolean> {
+		await this.lifecycleService.probeAllDomainPorts();
+		const status = this.lifecycleService.getServerStatus(domain);
+		if (status.state !== 'running' && status.state !== 'runningExternal') {
+			return false;
+		}
+		const adminUrl = this.lifecycleService.getEffectiveAdminUrl(domain);
+		const creds = await this.credentialsService.resolveCredentials(domain, adminUrl, false);
+		if (!creds) {
+			return false;
+		}
+		return this.undeployMatchingApp(domain, appName, creds, 'pre-cleanup release locks');
 	}
 
 	async deployExplodedToWebLogic(options: {
@@ -599,32 +764,34 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		}
 
 		const appName = options.appName.trim();
-		const lowerApp = appName.toLowerCase();
+		const liveApps = await this.listDeployedApps(target, true, creds);
+		const configApps = readCurrentDomainApps(target.configXmlPath);
+		const explodedMatch = matchesExistingExplodedDeployment({
+			appName,
+			explodedDir: options.explodedDir,
+			configApps,
+			liveApps,
+			domainHome: target.domainHome,
+		});
 
-		if (options.forceCleanDeploy) {
-			await this.listDeployedApps(target, true);
-			const candidateEntries = [
-				...(this.liveAppsByDomain.get(target.id) ?? []),
-				...target.apps.map((a) => a.name),
-			];
-			const conflicts = new Map<string, VersionedAppReference>();
-			for (const entry of candidateEntries) {
-				const ref = parseVersionedAppReference(entry);
-				if (ref.name.toLowerCase() === lowerApp) {
-					const dedupeKey = `${ref.name.toLowerCase()}#${(ref.appVersion ?? '').toLowerCase()}`;
-					if (!conflicts.has(dedupeKey)) {
-						conflicts.set(dedupeKey, ref);
-					}
-				}
-			}
-			for (const conflict of conflicts.values()) {
-				const versionNote = conflict.appVersion ? ` (version "${conflict.appVersion}")` : '';
+		let effectiveForceCleanDeploy = options.forceCleanDeploy === true;
+		if (!effectiveForceCleanDeploy && !explodedMatch.matches) {
+			if (explodedMatch.hasAnyExisting) {
 				logLine(
 					this.jdevOutputChannel,
-					`[WebLogic] Removing existing deployment "${conflict.name}"${versionNote} before exploded -nostage deploy...`
+					`[WebLogic] Switching from -redeploy to clean -deploy -nostage for "${appName}" (${explodedMatch.reason ?? 'existing deployment mismatch'}).`
 				);
-				await this.undeployAppSilent(target, conflict.name, conflict.appVersion, creds);
 			}
+			effectiveForceCleanDeploy = true;
+		}
+
+		if (effectiveForceCleanDeploy && explodedMatch.hasAnyExisting) {
+			await this.undeployMatchingApp(
+				target,
+				appName,
+				creds,
+				explodedMatch.reason ?? 'clean exploded deploy'
+			);
 		}
 
 		const runExplodedAction = async (action: 'deploy' | 'redeploy') => {
@@ -638,21 +805,21 @@ export class WebLogicDeployerService implements vscode.Disposable {
 				appName,
 				targetServer: target.adminServerName,
 				archivePath: action === 'deploy' ? options.explodedDir : undefined,
-				nostage: true,
+				nostage: action === 'deploy',
 				verbose: true,
 			});
 
 			this.jdevOutputChannel.show(true);
 			logLine(
 				this.jdevOutputChannel,
-				`[WebLogic] ${action === 'redeploy' ? 'Fast Redeploying (-nostage)' : 'Deploying Exploded (-nostage)'} ${options.explodedDir} as "${appName}" to ${target.adminServerName} (${adminUrl})...`
+				`[WebLogic] ${action === 'redeploy' ? 'Fast Redeploying' : 'Deploying Exploded (-nostage)'} ${options.explodedDir} as "${appName}" to ${target.adminServerName} (${adminUrl})...`
 			);
 			logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
 			return this.runDeployerProcess(spec, true, false);
 		};
 
 		const startTime = Date.now();
-		let activeAction: 'deploy' | 'redeploy' = options.forceCleanDeploy ? 'deploy' : 'redeploy';
+		let activeAction: 'deploy' | 'redeploy' = effectiveForceCleanDeploy ? 'deploy' : 'redeploy';
 		let result = await runExplodedAction(activeAction);
 
 		if (
@@ -672,24 +839,32 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			result = await runExplodedAction('deploy');
 		}
 
-		// One-time auto-recovery for [Deployer:149082] when an app was previously deployed with a version
-		if (result.exitCode !== 0 && !result.cancelled && !result.spawnError) {
+		// One-time scoped auto-recovery when an existing deployment conflict blocks deploy/redeploy
+		if (
+			result.exitCode !== 0 &&
+			!result.cancelled &&
+			!result.spawnError &&
+			isExistingDeploymentConflictError(result.combinedOutput)
+		) {
 			const prevVersion = extractPreviouslyDeployedVersion(result.combinedOutput);
-			if (prevVersion) {
-				logLine(
-					this.jdevOutputChannel,
-					`[WebLogic] Detected previously deployed version "${prevVersion}" of "${appName}" ([Deployer:149082]); undeploying versioned app and retrying -deploy -nostage once...`
-				);
-				const undeployed = await this.undeployAppSilent(
-					target,
-					appName,
-					prevVersion,
-					creds
-				);
-				if (undeployed) {
-					activeAction = 'deploy';
-					result = await runExplodedAction('deploy');
+			const versionNote = prevVersion ? ` (version "${prevVersion}")` : '';
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] Existing deployment conflict detected for "${appName}"${versionNote}; undeploying "${appName}" and retrying clean -deploy -nostage once...`
+			);
+			const recovered = await this.undeployMatchingApp(
+				target,
+				appName,
+				creds,
+				'existing deployment conflict auto-recovery',
+				{
+					extraVersions: prevVersion ? [prevVersion] : undefined,
+					forceIfUnlisted: true,
 				}
+			);
+			if (recovered) {
+				activeAction = 'deploy';
+				result = await runExplodedAction('deploy');
 			}
 		}
 

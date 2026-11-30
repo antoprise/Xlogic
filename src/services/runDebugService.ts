@@ -3,6 +3,15 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { resolveExpectedArchivePath } from '../core/deploy/ojdeployCommandBuilder';
 import {
+	isJdtOutputFreshForWorkspace,
+	resolvePreferredClassOutputDir,
+	syncClassOutputDirectory,
+} from '../core/weblogic/classSyncHelper';
+import {
+	assembleDirectExplodedDeployment,
+	checkDirectAssemblyEligibility,
+} from '../core/weblogic/directExplodedAssembler';
+import {
 	ExplodedDeploymentMetadata,
 	getExplodedAppDir,
 	hasJavaFilesModifiedSince,
@@ -19,13 +28,20 @@ import {
 	WebRunProfileCandidate,
 } from '../core/weblogic/webRunTargetResolver';
 import {
+	matchesExistingExplodedDeployment,
 	parseVersionedAppReference,
-	VersionedAppReference,
 } from '../core/weblogic/weblogicCommandBuilder';
-import { WebLogicDomainProfile } from '../core/weblogic/weblogicDomainInspector';
+import {
+	readCurrentDomainApps,
+	WebLogicDomainProfile,
+} from '../core/weblogic/weblogicDomainInspector';
 import { ApplicationDiscoveryService } from './applicationDiscoveryService';
 import { BuildService } from './buildService';
 import { DeploymentService } from './deploymentService';
+import {
+	LiveClassSyncService,
+	workspaceHasJavaCompileErrors,
+} from './liveClassSyncService';
 import { LiveWebSyncService } from './liveWebSyncService';
 import { WebLogicServerService } from './weblogicServerService';
 
@@ -65,7 +81,8 @@ export class RunDebugService {
 		private readonly buildService: BuildService,
 		private readonly deploymentService: DeploymentService,
 		private readonly weblogicService: WebLogicServerService,
-		private readonly liveWebSyncService: LiveWebSyncService
+		private readonly liveWebSyncService: LiveWebSyncService,
+		private readonly liveClassSyncService: LiveClassSyncService
 	) {}
 
 	async runOnWebLogic(
@@ -391,7 +408,10 @@ export class RunDebugService {
 			this.outputChannel,
 			`[FastDev] Rebuilding exploded deployment for "${candidate.profile.name}"...`
 		);
-		return this.bootstrapExplodedDeployment(domain, candidate, { noCompile: false });
+		return this.bootstrapExplodedDeployment(domain, candidate, {
+			noCompile: false,
+			isInPlaceRebuild: true,
+		});
 	}
 
 	private async deployFastDevMode(
@@ -407,17 +427,36 @@ export class RunDebugService {
 			queriedApps.length > 0
 				? queriedApps
 				: (this.weblogicService.getLiveDeployedApps(domain.id) ?? []);
+		const configApps = readCurrentDomainApps(domain.configXmlPath);
+		const explodedMatch = existingMeta
+			? matchesExistingExplodedDeployment({
+					appName: existingMeta.appName,
+					explodedDir,
+					configApps,
+					liveApps: knownApps,
+					domainHome: domain.domainHome,
+				})
+			: undefined;
 
 		const alreadyExplodedDeployed =
 			existingMeta !== undefined &&
 			existingMeta.domainId === domain.id &&
 			fs.existsSync(explodedDir) &&
+			explodedMatch?.matches === true &&
 			(this.liveWebSyncService.isSessionActive(explodedDir, domain.id) ||
 				knownApps.some(
-					(name) => name.toLowerCase() === existingMeta.appName.toLowerCase()
+					(name) =>
+						parseVersionedAppReference(name).name.toLowerCase() ===
+						existingMeta.appName.toLowerCase()
 				));
 
 		if (!alreadyExplodedDeployed) {
+			if (existingMeta && explodedMatch?.hasAnyExisting && !explodedMatch.matches) {
+				logLine(
+					this.outputChannel,
+					`[FastDev] Existing deployment "${existingMeta.appName}" does not match exploded directory (${explodedMatch.reason ?? 'mismatch'}); switching to clean exploded deploy.`
+				);
+			}
 			return this.bootstrapExplodedDeployment(domain, candidate, options);
 		}
 
@@ -436,27 +475,52 @@ export class RunDebugService {
 			}
 		}
 
+		const liveClassSyncEnabled = this.liveClassSyncService.isEnabled();
 		const javaChanged =
 			!options.noCompile &&
-			hasJavaFilesModifiedSince(candidate.workspace, existingMeta.lastJavaSyncAt);
+			(hasJavaFilesModifiedSince(candidate.workspace, existingMeta.lastJavaSyncAt) ||
+				this.liveClassSyncService.hasPendingRedeploy());
 
 		if (javaChanged) {
-			logLine(
-				this.outputChannel,
-				`[FastDev] Java source modifications detected; running incremental ojmake64 build...`
-			);
-			const built = await this.buildService.runBuild({
-				workspace: candidate.workspace,
-				action: 'make',
-			});
-			if (!built) {
-				return false;
+			let usedJdtClasses = false;
+			if (liveClassSyncEnabled && !workspaceHasJavaCompileErrors(candidate.workspace)) {
+				let jdtStatus = isJdtOutputFreshForWorkspace(candidate.workspace);
+				if (!jdtStatus.fresh) {
+					await delay(600);
+					jdtStatus = isJdtOutputFreshForWorkspace(candidate.workspace);
+				}
+				if (jdtStatus.fresh) {
+					usedJdtClasses = true;
+					logLine(
+						this.outputChannel,
+						'[FastDev] Using fresh redhat.java .class output (.jdev-vscode/bin); skipped ojmake64.'
+					);
+				}
+			}
+
+			if (!usedJdtClasses) {
+				logLine(
+					this.outputChannel,
+					`[FastDev] Java source modifications detected; running incremental ojmake64 build...`
+				);
+				const built = await this.buildService.runBuild({
+					workspace: candidate.workspace,
+					action: 'make',
+				});
+				if (!built) {
+					return false;
+				}
 			}
 
 			let syncedClasses = 0;
 			for (const mod of existingMeta.classModules) {
-				const clsRes = syncDirectoryChangedFiles(mod.sourceClassesDir, mod.explodedClassesDir, {
-					mode: 'classes',
+				const proj = candidate.workspace.projects.find((p) => p.name === mod.projectName);
+				const srcDir = proj
+					? (resolvePreferredClassOutputDir(proj, usedJdtClasses)?.dir ?? mod.sourceClassesDir)
+					: mod.sourceClassesDir;
+				const clsRes = syncClassOutputDirectory(srcDir, mod.explodedClassesDir, {
+					isEjbModule: mod.isEjbModule === true,
+					pruneStale: true,
 				});
 				syncedClasses += clsRes.copiedFiles.length;
 			}
@@ -476,6 +540,7 @@ export class RunDebugService {
 			if (!redeployed) {
 				return false;
 			}
+			this.liveClassSyncService.clearPendingRedeploy();
 		} else if (changedDescriptors.length > 0) {
 			logLine(
 				this.outputChannel,
@@ -505,6 +570,9 @@ export class RunDebugService {
 			this.liveWebSyncService.activateSession(existingMeta, domain, () =>
 				this.redeployExplodedSession(existingMeta, domain)
 			);
+			this.liveClassSyncService.activateSession(existingMeta, candidate.workspace, () =>
+				this.redeployExplodedSession(existingMeta, domain)
+			);
 		}
 		return true;
 	}
@@ -512,9 +580,157 @@ export class RunDebugService {
 	private async bootstrapExplodedDeployment(
 		domain: WebLogicDomainProfile,
 		candidate: WebRunProfileCandidate,
-		options: { noCompile: boolean }
+		options: { noCompile: boolean; isInPlaceRebuild?: boolean }
 	): Promise<boolean> {
 		const explodedDir = getExplodedAppDir(candidate.workspace.rootDir, candidate.profile.name);
+		const config = vscode.workspace.getConfiguration('jdeveloper');
+		const directAssemblyEnabled = config.get<boolean>('directExplodedAssembly', true);
+		const liveClassSyncEnabled = this.liveClassSyncService.isEnabled();
+		const enableFastSwap = config.get<boolean>('weblogicFastSwap', false);
+		const targetAppName = candidate.profile.enterpriseAppName || candidate.profile.name;
+
+		if (directAssemblyEnabled) {
+			let preferJdtForAssembly = liveClassSyncEnabled;
+			let ranOjmakeBuild = false;
+			if (!options.noCompile) {
+				if (preferJdtForAssembly && workspaceHasJavaCompileErrors(candidate.workspace)) {
+					preferJdtForAssembly = false;
+				}
+				if (preferJdtForAssembly) {
+					let jdtStatus = isJdtOutputFreshForWorkspace(candidate.workspace);
+					if (!jdtStatus.fresh) {
+						await delay(500);
+						jdtStatus = isJdtOutputFreshForWorkspace(candidate.workspace);
+					}
+					if (jdtStatus.staleOjmakeProjects.length > 0) {
+						logLine(
+							this.outputChannel,
+							`[FastDev] Running ojmake64 for project(s) requiring ojmake output (${jdtStatus.staleOjmakeProjects.join(', ')})...`
+						);
+						const built = await this.buildService.runBuild({
+							workspace: candidate.workspace,
+							action: 'make',
+						});
+						if (!built) {
+							return false;
+						}
+						ranOjmakeBuild = true;
+					} else if (!jdtStatus.fresh) {
+						preferJdtForAssembly = false;
+					}
+				}
+			}
+			if (!options.noCompile && !preferJdtForAssembly && !ranOjmakeBuild) {
+				logLine(
+					this.outputChannel,
+					`[FastDev] Running incremental ojmake64 build before direct exploded assembly...`
+				);
+				const built = await this.buildService.runBuild({
+					workspace: candidate.workspace,
+					action: 'make',
+				});
+				if (!built) {
+					return false;
+				}
+			}
+
+			const eligibility = checkDirectAssemblyEligibility(
+				candidate.workspace,
+				candidate.profile,
+				candidate.project,
+				preferJdtForAssembly
+			);
+
+			if (eligibility.eligible) {
+				this.liveWebSyncService.stopSession();
+				this.liveClassSyncService.stopSession();
+
+				const knownApps = await this.weblogicService.listDeployedApps(domain, true);
+				const configApps = readCurrentDomainApps(domain.configXmlPath);
+				const lowerTarget = targetAppName.toLowerCase();
+				const alreadyDeployedUnversioned = knownApps.some(
+					(entry) =>
+						parseVersionedAppReference(entry).name.toLowerCase() === lowerTarget &&
+						!parseVersionedAppReference(entry).appVersion
+				);
+				const explodedMatch = matchesExistingExplodedDeployment({
+					appName: targetAppName,
+					explodedDir,
+					configApps,
+					liveApps: knownApps,
+					domainHome: domain.domainHome,
+				});
+				const useInPlaceRedeploy =
+					options.isInPlaceRebuild === true &&
+					alreadyDeployedUnversioned &&
+					explodedMatch.matches &&
+					fs.existsSync(explodedDir);
+				if (options.isInPlaceRebuild === true && alreadyDeployedUnversioned && !explodedMatch.matches) {
+					logLine(
+						this.outputChannel,
+						`[FastDev] Skipping in-place -redeploy for "${targetAppName}" (${explodedMatch.reason ?? 'existing deployment mismatch'}); switching to clean undeploy + -deploy -nostage.`
+					);
+				}
+
+				const startAssemblyAt = Date.now();
+				const directResult = await vscode.window.withProgress(
+					{
+						location: vscode.ProgressLocation.Notification,
+						title: `Assembling exploded deployment for "${candidate.profile.name}"...`,
+						cancellable: false,
+					},
+					async () =>
+						assembleDirectExplodedDeployment({
+							explodedDir,
+							workspace: candidate.workspace,
+							profile: candidate.profile,
+							project: candidate.project,
+							domainId: domain.id,
+							preferJdtClasses: preferJdtForAssembly,
+							enableFastSwap,
+						})
+				);
+
+				const assemblyMs = Date.now() - startAssemblyAt;
+				logLine(
+					this.outputChannel,
+					`[FastDev] Direct exploded assembly ready in ${assemblyMs}ms (web copied=${directResult.copiedWebFiles}, classes copied=${directResult.copiedClassFiles}, removed=${directResult.removedClassFiles}, JARs copied=${directResult.copiedJars}, skipped=${directResult.skippedJars}).`
+				);
+				if (directResult.classErrors.length > 0) {
+					logLine(
+						this.outputChannel,
+						`[WARN] [FastDev] ${directResult.classErrors.length} class sync warning(s): ${directResult.classErrors[0]}`
+					);
+				}
+
+				const deployed = await this.weblogicService.deployExplodedToWebLogic({
+					domain,
+					explodedDir: directResult.metadata.explodedDir,
+					appName: directResult.metadata.appName,
+					forceCleanDeploy: !useInPlaceRedeploy,
+					suppressSuccessNotification: true,
+				});
+				if (!deployed) {
+					return false;
+				}
+
+				this.liveWebSyncService.activateSession(directResult.metadata, domain, () =>
+					this.redeployExplodedSession(directResult.metadata, domain)
+				);
+				this.liveClassSyncService.activateSession(
+					directResult.metadata,
+					candidate.workspace,
+					() => this.redeployExplodedSession(directResult.metadata, domain)
+				);
+				return true;
+			}
+
+			logLine(
+				this.outputChannel,
+				`[FastDev] Direct exploded assembly skipped (${eligibility.reason ?? 'ineligible'}); falling back to ojdeploy64 packaging.`
+			);
+		}
+
 		const archivePath = resolveExpectedArchivePath(
 			candidate.workspace,
 			candidate.profile,
@@ -554,26 +770,11 @@ export class RunDebugService {
 		}
 
 		this.liveWebSyncService.stopSession();
-		const targetAppName = candidate.profile.enterpriseAppName || candidate.profile.name;
+		this.liveClassSyncService.stopSession();
 
 		if (fs.existsSync(explodedDir)) {
 			// Undeploy running app (including versioned entries) first so Windows releases JAR locks
-			const knownApps = await this.weblogicService.listDeployedApps(domain, true);
-			const candidateEntries = [...knownApps, ...domain.apps.map((a) => a.name)];
-			const lowerTarget = targetAppName.toLowerCase();
-			const matches = new Map<string, VersionedAppReference>();
-			for (const entry of candidateEntries) {
-				const ref = parseVersionedAppReference(entry);
-				if (ref.name.toLowerCase() === lowerTarget) {
-					const dedupeKey = `${ref.name.toLowerCase()}#${(ref.appVersion ?? '').toLowerCase()}`;
-					if (!matches.has(dedupeKey)) {
-						matches.set(dedupeKey, ref);
-					}
-				}
-			}
-			for (const ref of matches.values()) {
-				await this.weblogicService.undeployAppSilent(domain, ref.name, ref.appVersion);
-			}
+			await this.weblogicService.undeployMatchingAppBeforeCleanup(domain, targetAppName);
 
 			const cleanup = await removeDirectoryWithRetry(explodedDir, 3, 600);
 			if (!cleanup.removed) {
@@ -608,6 +809,7 @@ export class RunDebugService {
 						profile: candidate.profile,
 						project: candidate.project,
 						domainId: domain.id,
+						enableFastSwap,
 					})
 			);
 		} catch (error) {
@@ -639,6 +841,9 @@ export class RunDebugService {
 		this.liveWebSyncService.activateSession(metadata, domain, () =>
 			this.redeployExplodedSession(metadata, domain)
 		);
+		this.liveClassSyncService.activateSession(metadata, candidate.workspace, () =>
+			this.redeployExplodedSession(metadata, domain)
+		);
 		return true;
 	}
 
@@ -646,13 +851,19 @@ export class RunDebugService {
 		metadata: ExplodedDeploymentMetadata,
 		domain: WebLogicDomainProfile
 	): Promise<boolean> {
-		return this.weblogicService.deployExplodedToWebLogic({
+		const ok = await this.weblogicService.deployExplodedToWebLogic({
 			domain,
 			explodedDir: metadata.explodedDir,
 			appName: metadata.appName,
 			forceCleanDeploy: false,
 			suppressSuccessNotification: false,
 		});
+		if (ok) {
+			metadata.lastJavaSyncAt = Date.now();
+			writeExplodedMetadata(metadata);
+			this.liveClassSyncService.clearPendingRedeploy();
+		}
+		return ok;
 	}
 
 	async selectDefaultRunProfile(fileUri?: vscode.Uri): Promise<void> {
