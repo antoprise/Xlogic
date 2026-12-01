@@ -1,12 +1,16 @@
 {
-  "name": "vscode-jdeveloper",
-  "displayName": "JDeveloper Tools",
-  "description": "JDeveloper integration for Visual Studio Code",
-  "version": "0.0.1",
+  "name": "xlogic",
+  "displayName": "Xlogic",
+  "publisher": "kasipan",
+  "description": "Zero-Touch Fast Build, Live Sync & Server Runtime for Enterprise Java on VS Code",
+  "version": "1.0.0",
+  "icon": "resources/icon.png",
   "engines": {
     "vscode": "^1.146.0"
   },
   "categories": [
+    "Programming Languages",
+    "Debuggers",
     "Other"
   ],
   "activationEvents": [
@@ -26,8 +30,8 @@
       "activitybar": [
         {
           "id": "jdeveloper",
-          "title": "JDeveloper Tools",
-          "icon": "resources/icon.svg"
+          "title": "Xlogic",
+          "icon": "resources/activity-icon.svg"
         }
       ]
     },
@@ -54,260 +58,260 @@
     "viewsWelcome": [
       {
         "view": "jdeveloper.applications",
-        "contents": "No JDeveloper application imported yet.\n[Import Application](command:jdeveloper.importApplication)\n[Open Settings](command:jdeveloper.openSettings)"
+        "contents": "Welcome to **Xlogic** — Zero-Touch Enterprise Java IDE runtime.\n[Import Application](command:jdeveloper.importApplication)\n[Initialize Java Workspace](command:jdeveloper.syncJavaProject)\n[Run Environment Doctor](command:jdeveloper.runEnvironmentDoctor)\n[Configure Oracle Home](command:workbench.action.openSettings?%22jdeveloper.jdeveloperHome%22)"
       },
       {
         "view": "jdeveloper.buildTasks",
-        "contents": "No build tasks available.\nImport a JDeveloper application to view build tasks.\n[Import Application](command:jdeveloper.importApplication)"
+        "contents": "No build tasks available yet.\nImport a JDeveloper workspace (`.jws`) to inspect build tasks.\n[Import Application](command:jdeveloper.importApplication)\n[Initialize Java Workspace](command:jdeveloper.syncJavaProject)"
       },
       {
         "view": "jdeveloper.deploymentProfiles",
-        "contents": "No deployment profiles available.\nImport a JDeveloper application to view deployment profiles.\n[Import Application](command:jdeveloper.importApplication)"
+        "contents": "No deployment profiles available yet.\nImport a JDeveloper workspace (`.jws`) to view EAR/WAR/JAR profiles.\n[Import Application](command:jdeveloper.importApplication)\n[Initialize Java Workspace](command:jdeveloper.syncJavaProject)"
       },
       {
         "view": "jdeveloper.servers",
-        "contents": "No WebLogic servers configured.\nConfigure your Oracle WebLogic home path in settings.\n[Open Settings](command:jdeveloper.openSettings)"
+        "contents": "No WebLogic servers discovered.\nCheck your Oracle Home / Domain configuration or run diagnostics.\n[Run Environment Doctor](command:jdeveloper.runEnvironmentDoctor)\n[Configure Oracle Home](command:workbench.action.openSettings?%22jdeveloper.jdeveloperHome%22)"
       }
     ],
     "commands": [
       {
         "command": "jdeveloper.importApplication",
         "title": "Import Application",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(folder-opened)"
       },
       {
         "command": "jdeveloper.refresh",
         "title": "Refresh",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(refresh)"
       },
       {
         "command": "jdeveloper.openSettings",
         "title": "Open Settings",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(settings-gear)"
       },
       {
         "command": "jdeveloper.syncJavaProject",
         "title": "Sync Java Project",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(sync)"
       },
       {
         "command": "jdeveloper.makeApplication",
         "title": "Make Application",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(play)"
       },
       {
         "command": "jdeveloper.rebuildApplication",
         "title": "Rebuild Application",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(refresh)"
       },
       {
         "command": "jdeveloper.cleanApplication",
         "title": "Clean Application",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(trash)"
       },
       {
         "command": "jdeveloper.makeProject",
         "title": "Make Project",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(play)"
       },
       {
         "command": "jdeveloper.rebuildProject",
         "title": "Rebuild Project",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(refresh)"
       },
       {
         "command": "jdeveloper.cleanProject",
         "title": "Clean Project",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(trash)"
       },
       {
         "command": "jdeveloper.cancelBuild",
         "title": "Cancel Active Build",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(stop-circle)"
       },
       {
         "command": "jdeveloper.deployProfile",
         "title": "Package Archive Only (.ear/.war/.jar)",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(package)"
       },
       {
         "command": "jdeveloper.deployProfileNoCompile",
         "title": "Package Archive Only (No Compile)",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(zap)"
       },
       {
         "command": "jdeveloper.cleanAndDeployProfile",
         "title": "Clean & Package Archive Only",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(refresh)"
       },
       {
         "command": "jdeveloper.revealArchive",
         "title": "Reveal Archive in File Explorer",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(folder-opened)"
       },
       {
         "command": "jdeveloper.cancelDeploy",
         "title": "Cancel Active Deploy",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(stop-circle)"
       },
       {
         "command": "jdeveloper.startWebLogic",
         "title": "Start WebLogic Server",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(play)"
       },
       {
         "command": "jdeveloper.startWebLogicDebug",
         "title": "Start WebLogic Server (Debug Mode)",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(debug-alt)"
       },
       {
         "command": "jdeveloper.stopWebLogic",
         "title": "Stop WebLogic Server",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(debug-stop)"
       },
       {
         "command": "jdeveloper.forceKillWebLogic",
         "title": "Force Kill WebLogic Server",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(close)"
       },
       {
         "command": "jdeveloper.openWebLogicConsole",
         "title": "Open WebLogic Admin Console",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(globe)"
       },
       {
         "command": "jdeveloper.setActiveWebLogicDomain",
         "title": "Set as Active WebLogic Domain",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(star-full)"
       },
       {
         "command": "jdeveloper.setWebLogicCredentials",
         "title": "Set WebLogic Credentials",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(key)"
       },
       {
         "command": "jdeveloper.clearWebLogicCredentials",
         "title": "Clear WebLogic Credentials",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(trash)"
       },
       {
         "command": "jdeveloper.refreshWebLogicApps",
         "title": "Refresh Deployed Applications",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(refresh)"
       },
       {
         "command": "jdeveloper.deployArchiveToWebLogic",
         "title": "Deploy Archive to WebLogic...",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(cloud-upload)"
       },
       {
         "command": "jdeveloper.redeployWebLogicApp",
         "title": "Redeploy Application",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(cloud-upload)"
       },
       {
         "command": "jdeveloper.undeployWebLogicApp",
         "title": "Undeploy Application",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(trash)"
       },
       {
         "command": "jdeveloper.packageAndDeployToWebLogic",
         "title": "Package & Deploy to WebLogic",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(rocket)"
       },
       {
         "command": "jdeveloper.runFileOnWebLogic",
         "title": "Run on WebLogic",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(play)"
       },
       {
         "command": "jdeveloper.runFileOnWebLogicNoCompile",
         "title": "Run on WebLogic (No Compile)",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(zap)"
       },
       {
         "command": "jdeveloper.debugFileOnWebLogic",
         "title": "Debug on WebLogic",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(debug-alt)"
       },
       {
         "command": "jdeveloper.attachWebLogicDebugger",
         "title": "Attach Java Debugger to WebLogic",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(debug-alt)"
       },
       {
         "command": "jdeveloper.selectDefaultRunProfile",
         "title": "Select Default Run Profile",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(gear)"
       },
       {
         "command": "jdeveloper.toggleLiveWebSync",
         "title": "Toggle Live Web Sync",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(zap)"
       },
       {
         "command": "jdeveloper.rebuildExplodedApp",
         "title": "Rebuild & Redeploy Exploded App",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(refresh)"
       },
       {
         "command": "jdeveloper.redeploySyncedClasses",
         "title": "Redeploy Synced Classes",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(sync)"
       },
       {
         "command": "jdeveloper.openStatusBarHub",
         "title": "Open Status Bar Command Hub",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(server)"
       },
       {
         "command": "jdeveloper.openWebLogicLogTerminal",
         "title": "Open WebLogic Log Terminal",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(terminal)"
       },
       {
         "command": "jdeveloper.runEnvironmentDoctor",
         "title": "Environment Doctor",
-        "category": "JDeveloper",
+        "category": "Xlogic",
         "icon": "$(pulse)"
       }
     ],
@@ -343,32 +347,67 @@
         {
           "command": "jdeveloper.syncJavaProject",
           "when": "view == jdeveloper.applications",
-          "group": "navigation"
+          "group": "navigation@1"
+        },
+        {
+          "command": "jdeveloper.refresh",
+          "when": "view == jdeveloper.applications",
+          "group": "navigation@2"
+        },
+        {
+          "command": "jdeveloper.runEnvironmentDoctor",
+          "when": "view == jdeveloper.applications",
+          "group": "navigation@3"
         },
         {
           "command": "jdeveloper.importApplication",
           "when": "view == jdeveloper.applications",
-          "group": "navigation"
+          "group": "1_more@1"
+        },
+        {
+          "command": "jdeveloper.openSettings",
+          "when": "view == jdeveloper.applications",
+          "group": "1_more@2"
+        },
+        {
+          "command": "jdeveloper.refresh",
+          "when": "view == jdeveloper.buildTasks",
+          "group": "navigation@1"
         },
         {
           "command": "jdeveloper.cancelBuild",
           "when": "view == jdeveloper.buildTasks",
-          "group": "navigation"
+          "group": "navigation@2"
+        },
+        {
+          "command": "jdeveloper.refresh",
+          "when": "view == jdeveloper.deploymentProfiles",
+          "group": "navigation@1"
         },
         {
           "command": "jdeveloper.cancelDeploy",
           "when": "view == jdeveloper.deploymentProfiles",
-          "group": "navigation"
+          "group": "navigation@2"
         },
         {
           "command": "jdeveloper.refresh",
-          "when": "view == jdeveloper.applications || view == jdeveloper.buildTasks || view == jdeveloper.deploymentProfiles || view == jdeveloper.servers",
-          "group": "navigation"
+          "when": "view == jdeveloper.servers",
+          "group": "navigation@1"
+        },
+        {
+          "command": "jdeveloper.openWebLogicLogTerminal",
+          "when": "view == jdeveloper.servers",
+          "group": "navigation@2"
+        },
+        {
+          "command": "jdeveloper.runEnvironmentDoctor",
+          "when": "view == jdeveloper.servers",
+          "group": "navigation@3"
         },
         {
           "command": "jdeveloper.openSettings",
-          "when": "view == jdeveloper.applications || view == jdeveloper.servers",
-          "group": "navigation"
+          "when": "view == jdeveloper.servers",
+          "group": "1_more@1"
         }
       ],
       "view/item/context": [
@@ -448,6 +487,11 @@
           "group": "inline@1"
         },
         {
+          "command": "jdeveloper.startWebLogicDebug",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicServer.stopped",
+          "group": "inline@2"
+        },
+        {
           "command": "jdeveloper.stopWebLogic",
           "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal)",
           "group": "inline@1"
@@ -459,8 +503,13 @@
         },
         {
           "command": "jdeveloper.openWebLogicConsole",
-          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal)",
           "group": "inline@2"
+        },
+        {
+          "command": "jdeveloper.openWebLogicLogTerminal",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.busy)",
+          "group": "inline@3"
         },
         {
           "command": "jdeveloper.startWebLogic",
@@ -525,12 +574,17 @@
         {
           "command": "jdeveloper.redeployWebLogicApp",
           "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicDeployedApp",
+          "group": "inline@1"
+        },
+        {
+          "command": "jdeveloper.redeployWebLogicApp",
+          "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicDeployedApp",
           "group": "1_app@1"
         },
         {
           "command": "jdeveloper.undeployWebLogicApp",
           "when": "view == jdeveloper.servers && viewItem == jdeveloper.weblogicDeployedApp",
-          "group": "inline@1"
+          "group": "inline@2"
         },
         {
           "command": "jdeveloper.undeployWebLogicApp",

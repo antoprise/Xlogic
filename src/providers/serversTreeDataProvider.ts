@@ -7,6 +7,7 @@ import {
 	JDeveloperProject,
 	JDeveloperWorkspace,
 } from '../core/models/jdeveloperModel';
+import { isWebLogicSystemApp } from '../core/weblogic/preFlightConflictDetector';
 import { WebLogicDomainProfile } from '../core/weblogic/weblogicDomainInspector';
 import { WebLogicRestAppInfo } from '../core/weblogic/weblogicRestClient';
 import { ApplicationDiscoveryService } from '../services/applicationDiscoveryService';
@@ -115,6 +116,10 @@ function formatLiveAppState(rawState?: string): {
 	};
 }
 
+function buildMarkdownTooltip(lines: ReadonlyArray<string | undefined>): vscode.MarkdownString {
+	return new vscode.MarkdownString(lines.filter((line): line is string => line !== undefined).join('  \n'));
+}
+
 function buildDeploymentsGroup(
 	domain: WebLogicDomainProfile,
 	liveApps: readonly string[] | undefined,
@@ -132,6 +137,7 @@ function buildDeploymentsGroup(
 				(a) => a.name.toLowerCase() === appIdentifier.toLowerCase() || a.name.toLowerCase() === detail.name.toLowerCase()
 			);
 			const sourcePath = detail.sourcePath ?? fallbackConfig?.sourcePath;
+			const isSystem = isWebLogicSystemApp(detail.name, sourcePath);
 			const leaf = new ServerTreeItem(
 				detail.appVersion ? `${detail.name} [Version=${detail.appVersion}]` : detail.name,
 				vscode.TreeItemCollapsibleState.None,
@@ -140,25 +146,24 @@ function buildDeploymentsGroup(
 				appIdentifier
 			);
 			leaf.description = detail.moduleType
-				? `${detail.moduleType} • ${stateInfo.label}`
-				: stateInfo.label;
-			leaf.tooltip = [
-				`Application: ${detail.name}`,
-				detail.appVersion ? `Version: ${detail.appVersion}` : undefined,
-				`State: ${detail.state ?? stateInfo.label}`,
-				detail.moduleType ? `Module Type: ${detail.moduleType}` : undefined,
-				detail.stagingMode ? `Staging Mode: ${detail.stagingMode}` : undefined,
-				`Target: ${domain.adminServerName}`,
-				sourcePath ? `Source: ${sourcePath}` : undefined,
-			]
-				.filter((line): line is string => line !== undefined)
-				.join('\n');
+				? `${detail.moduleType} • ${stateInfo.label}${isSystem ? ' (system)' : ''}`
+				: `${stateInfo.label}${isSystem ? ' (system)' : ''}`;
+			leaf.tooltip = buildMarkdownTooltip([
+				`**Application:** \`${detail.name}\``,
+				detail.appVersion ? `**Version:** \`${detail.appVersion}\`` : undefined,
+				`**State:** ${detail.state ?? stateInfo.label}`,
+				detail.moduleType ? `**Module Type:** ${detail.moduleType}` : undefined,
+				detail.stagingMode ? `**Staging Mode:** \`${detail.stagingMode}\`` : undefined,
+				`**Target:** ${domain.adminServerName}`,
+				sourcePath ? `**Source:** \`${sourcePath}\`` : undefined,
+			]);
 			leaf.iconPath = stateInfo.icon;
-			leaf.contextValue = 'jdeveloper.weblogicDeployedApp';
+			leaf.contextValue = isSystem ? 'jdeveloper.weblogicSystemApp' : 'jdeveloper.weblogicDeployedApp';
 			items.push(leaf);
 		}
 	} else if (liveApps !== undefined) {
 		for (const appName of liveApps) {
+			const isSystem = isWebLogicSystemApp(appName);
 			const leaf = new ServerTreeItem(
 				appName,
 				vscode.TreeItemCollapsibleState.None,
@@ -166,14 +171,19 @@ function buildDeploymentsGroup(
 				domain,
 				appName
 			);
-			leaf.description = 'deployed (live)';
-			leaf.tooltip = `Application: ${appName}\nTarget: ${domain.adminServerName}\nSource: weblogic.Deployer -listapps`;
+			leaf.description = isSystem ? 'deployed (system)' : 'deployed (live)';
+			leaf.tooltip = buildMarkdownTooltip([
+				`**Application:** \`${appName}\``,
+				`**Target:** ${domain.adminServerName}`,
+				'**Source:** `weblogic.Deployer -listapps`',
+			]);
 			leaf.iconPath = new vscode.ThemeIcon('layers');
-			leaf.contextValue = 'jdeveloper.weblogicDeployedApp';
+			leaf.contextValue = isSystem ? 'jdeveloper.weblogicSystemApp' : 'jdeveloper.weblogicDeployedApp';
 			items.push(leaf);
 		}
 	} else {
 		for (const app of domain.apps) {
+			const isSystem = isWebLogicSystemApp(app.name, app.sourcePath);
 			const leaf = new ServerTreeItem(
 				app.name,
 				vscode.TreeItemCollapsibleState.None,
@@ -182,17 +192,15 @@ function buildDeploymentsGroup(
 				app.name
 			);
 			leaf.description = app.moduleType ? `${app.moduleType} (config.xml)` : 'config.xml';
-			leaf.tooltip = [
-				`Application: ${app.name}`,
-				app.moduleType ? `Module Type: ${app.moduleType}` : undefined,
-				app.target ? `Target: ${app.target}` : undefined,
-				app.stagingMode ? `Staging Mode: ${app.stagingMode}` : undefined,
-				app.sourcePath ? `Source: ${app.sourcePath}` : undefined,
-			]
-				.filter((line): line is string => line !== undefined)
-				.join('\n');
+			leaf.tooltip = buildMarkdownTooltip([
+				`**Application:** \`${app.name}\``,
+				app.moduleType ? `**Module Type:** ${app.moduleType}` : undefined,
+				app.target ? `**Target:** ${app.target}` : undefined,
+				app.stagingMode ? `**Staging Mode:** \`${app.stagingMode}\`` : undefined,
+				app.sourcePath ? `**Source:** \`${app.sourcePath}\`` : undefined,
+			]);
 			leaf.iconPath = new vscode.ThemeIcon('layers');
-			leaf.contextValue = 'jdeveloper.weblogicDeployedApp';
+			leaf.contextValue = isSystem ? 'jdeveloper.weblogicSystemApp' : 'jdeveloper.weblogicDeployedApp';
 			items.push(leaf);
 		}
 	}
@@ -404,17 +412,20 @@ export class ServersTreeDataProvider
 			node.description = presentation.description;
 			node.iconPath = presentation.icon;
 			node.contextValue = presentation.contextValue;
-			node.tooltip = [
-				`Server: ${domain.adminServerName}`,
-				`Domain: ${domain.domainName}${domain.domainVersion ? ` (${domain.domainVersion})` : ''}`,
-				`Home: ${domain.domainHome}`,
-				`Admin URL: ${this.weblogicService.getEffectiveAdminUrl(domain)}`,
-				`Console: ${domain.consoleUrl}`,
-				`SSL: ${domain.sslEnabled ? `enabled (${domain.sslListenPort ?? 7002})` : 'disabled'}`,
-				`boot.properties: ${domain.hasBootProperties ? 'present (headless start ready)' : 'not found'}`,
-				`Data Sources: ${domain.dataSources.length}`,
-				isActive ? 'Role: Active Domain' : 'Right-click to "Set as Active WebLogic Domain"',
-			].join('\n');
+			node.tooltip = buildMarkdownTooltip([
+				`**Server:** \`${domain.adminServerName}\` (${presentation.description})`,
+				`**Domain:** \`${domain.domainName}\`${domain.domainVersion ? ` (${domain.domainVersion})` : ''}`,
+				status.state === 'running'
+					? `**Run Mode:** ${status.debugMode ? `Debug (JDWP :${status.debugPort ?? 8453})` : 'Standard Run'}`
+					: `**Run Mode:** ${status.state}`,
+				`**Home:** \`${domain.domainHome}\``,
+				`**Admin URL:** ${this.weblogicService.getEffectiveAdminUrl(domain)}`,
+				`**Console:** ${domain.consoleUrl}`,
+				`**SSL:** ${domain.sslEnabled ? `enabled (${domain.sslListenPort ?? 7002})` : 'disabled'}`,
+				`**boot.properties:** ${domain.hasBootProperties ? 'present (headless start ready)' : 'not found'}`,
+				`**Data Sources:** ${domain.dataSources.length}`,
+				isActive ? '**Role:** ★ Active Domain' : '_Right-click to "Set as Active WebLogic Domain"_',
+			]);
 			return node;
 		});
 	}

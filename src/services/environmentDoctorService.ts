@@ -289,7 +289,7 @@ export class EnvironmentDoctorService {
 			return;
 		}
 		const commands: Record<Exclude<DoctorFixId, 'setDisableDerbyFalse'>, [string, string?]> = {
-			initWorkspace: ['jdeveloper.initWorkspace'],
+			initWorkspace: ['jdeveloper.syncJavaProject'],
 			openSettings: ['workbench.action.openSettings', 'jdeveloper.'],
 			installRedHatJava: ['extension.open', 'redhat.java'],
 			installJavaDebug: ['extension.open', 'vscjava.vscode-java-debug']
