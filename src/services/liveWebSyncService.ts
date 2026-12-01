@@ -70,6 +70,29 @@ export class LiveWebSyncService implements vscode.Disposable {
 		return this.activeSession;
 	}
 
+	stopSessionIfMatchesWorkspace(workspaceRootDir: string): boolean {
+		if (!this.activeSession) {
+			return false;
+		}
+		const rootKey = normalizePathKey(workspaceRootDir);
+		const isUnderRoot = (candidatePath: string): boolean => {
+			const candKey = normalizePathKey(candidatePath);
+			if (candKey === rootKey) {
+				return true;
+			}
+			const rel = path.relative(rootKey, candKey);
+			return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+		};
+		const matches =
+			isUnderRoot(this.activeSession.metadata.explodedDir) ||
+			this.activeSession.metadata.webModules.some((m) => isUnderRoot(m.sourceWebRootDir));
+		if (!matches) {
+			return false;
+		}
+		this.stopSession();
+		return true;
+	}
+
 	isSessionActive(explodedDir: string, domainId: string): boolean {
 		if (!this.activeSession) {
 			return false;

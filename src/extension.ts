@@ -52,7 +52,7 @@ export function activate(context: vscode.ExtensionContext): void {
 	log(outputChannel, 'Activating JDeveloper Tools.');
 	logCompanionExtensions(outputChannel);
 
-	const discoveryService = new ApplicationDiscoveryService(outputChannel);
+	const discoveryService = new ApplicationDiscoveryService(outputChannel, context.workspaceState);
 	const adapterService = new JavaProjectAdapterService(outputChannel, discoveryService);
 	const operationLock = new OracleCliLock();
 	const buildService = new BuildService(outputChannel, discoveryService, operationLock);
@@ -128,6 +128,12 @@ export function activate(context: vscode.ExtensionContext): void {
 		statusBarHub,
 		weblogicService.onDidLogLine((line) => logTerminal.appendLine(line)),
 		weblogicService.onDidStartServerLog(() => logTerminal.show(true)),
+		discoveryService.onDidCloseWorkspace((closedWs) => {
+			liveWebSyncService.stopSessionIfMatchesWorkspace(closedWs.rootDir);
+			liveClassSyncService.stopSessionIfMatchesWorkspace(closedWs.filePath);
+			statusBarHub.refresh();
+			serversProvider.refresh();
+		}),
 		applicationsProvider,
 		vscode.window.registerTreeDataProvider('jdeveloper.applications', applicationsProvider),
 		buildTasksProvider,

@@ -291,5 +291,52 @@ export function registerProjectCommands(deps: ProjectCommandDependencies): vscod
 				);
 			}
 		}),
+
+		vscode.commands.registerCommand(
+			'jdeveloper.closeApplication',
+			async (target?: ApplicationTreeItem | CommandTargetArg | vscode.Uri) => {
+				log(outputChannel, 'Command executed: jdeveloper.closeApplication');
+				const workspaces = discoveryService.getWorkspaces();
+				if (workspaces.length === 0) {
+					vscode.window.showInformationMessage('No JDeveloper applications are currently open.');
+					return;
+				}
+
+				let chosen: JDeveloperWorkspace | undefined;
+				if (target instanceof vscode.Uri) {
+					const targetPath = path.resolve(target.fsPath);
+					const norm = (p: string): string =>
+						process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+					chosen = workspaces.find((ws) => norm(ws.filePath) === norm(targetPath));
+				} else if (target?.workspace) {
+					chosen = target.workspace;
+				} else if (workspaces.length === 1) {
+					chosen = workspaces[0];
+				} else {
+					const picked = await vscode.window.showQuickPick(
+						workspaces.map((ws) => ({
+							label: ws.name,
+							description: `${ws.projects.length} project(s)`,
+							detail: ws.filePath,
+							workspace: ws,
+						})),
+						{ placeHolder: 'Select a JDeveloper application to close (files on disk will not be modified)' }
+					);
+					chosen = picked?.workspace;
+				}
+
+				if (!chosen) {
+					return;
+				}
+
+				const closed = await discoveryService.closeApplication(chosen.filePath);
+				if (closed) {
+					applicationsProvider.refresh();
+					vscode.window.showInformationMessage(
+						`Closed application "${closed.name}" (no files deleted).`
+					);
+				}
+			}
+		),
 	];
 }

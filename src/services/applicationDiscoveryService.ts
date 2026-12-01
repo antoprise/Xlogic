@@ -2,8 +2,14 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { JDeveloperWorkspace } from '../core/models/jdeveloperModel';
 import { parseJwsFile } from '../core/parsers/jwsParser';
+import {
+	resolveNextActiveWorkspacePath,
+	WorkspaceTrackingState,
+} from '../core/workspace/workspaceStateHelper';
 
 const DISCOVERY_EXCLUDE_GLOB = '**/{node_modules,.git,classes,deploy}/**';
+const IMPORTED_JWS_PATHS_KEY = 'jdeveloper.importedJwsPaths';
+const DISMISSED_JWS_PATHS_KEY = 'jdeveloper.dismissedJwsPaths';
 
 function normalizePathKey(filePath: string): string {
 	const resolved = path.resolve(filePath);
@@ -15,34 +21,43 @@ function logLine(channel: vscode.OutputChannel, message: string): void {
 }
 
 export class ApplicationDiscoveryService implements vscode.Disposable {
-	private readonly importedPaths = new Map<string, string>();
+	private readonly tracking: WorkspaceTrackingState;
 	private workspaces: JDeveloperWorkspace[] = [];
+	private activeWorkspacePath: string | undefined;
 	private readonly _onDidChange = new vscode.EventEmitter<void>();
 	readonly onDidChange = this._onDidChange.event;
+	private readonly _onDidCloseWorkspace = new vscode.EventEmitter<JDeveloperWorkspace>();
+	readonly onDidCloseWorkspace = this._onDidCloseWorkspace.event;
 
-	constructor(private readonly outputChannel: vscode.OutputChannel) {}
+	constructor(
+		private readonly outputChannel: vscode.OutputChannel,
+		private readonly workspaceState?: vscode.Memento
+	) {
+		this.tracking = new WorkspaceTrackingState({
+			importedPaths: workspaceState?.get<string[]>(IMPORTED_JWS_PATHS_KEY, []),
+			dismissedPaths: workspaceState?.get<string[]>(DISMISSED_JWS_PATHS_KEY, []),
+		});
+	}
+
+	private async persistTracking(): Promise<void> {
+		if (!this.workspaceState) {
+			return;
+		}
+		const snapshot = this.tracking.toSnapshot();
+		await this.workspaceState.update(IMPORTED_JWS_PATHS_KEY, snapshot.importedPaths);
+		await this.workspaceState.update(DISMISSED_JWS_PATHS_KEY, snapshot.dismissedPaths);
+	}
 
 	getWorkspaces(): readonly JDeveloperWorkspace[] {
 		return this.workspaces;
 	}
 
 	async discoverAndRefresh(): Promise<void> {
-		const candidatePaths = new Map<string, string>();
-
 		const foundUris = await vscode.workspace.findFiles('**/*.jws', DISCOVERY_EXCLUDE_GLOB);
-		for (const uri of foundUris) {
-			const resolved = path.resolve(uri.fsPath);
-			candidatePaths.set(normalizePathKey(resolved), resolved);
-		}
-
-		for (const [key, importedPath] of this.importedPaths.entries()) {
-			if (!candidatePaths.has(key)) {
-				candidatePaths.set(key, importedPath);
-			}
-		}
+		const candidatePaths = this.tracking.computeCandidatePaths(foundUris.map((uri) => uri.fsPath));
 
 		const loaded: JDeveloperWorkspace[] = [];
-		for (const jwsPath of candidatePaths.values()) {
+		for (const jwsPath of candidatePaths) {
 			const workspace = await this.tryParseWorkspace(jwsPath);
 			if (workspace) {
 				loaded.push(workspace);
@@ -51,6 +66,9 @@ export class ApplicationDiscoveryService implements vscode.Disposable {
 
 		loaded.sort((a, b) => a.name.localeCompare(b.name));
 		this.workspaces = loaded;
+		if (!this.activeWorkspacePath || !loaded.some((w) => normalizePathKey(w.filePath) === normalizePathKey(this.activeWorkspacePath!))) {
+			this.activeWorkspacePath = loaded[0]?.filePath;
+		}
 		void vscode.commands.executeCommand(
 			'setContext',
 			'jdeveloper.hasWorkspace',
@@ -77,11 +95,14 @@ export class ApplicationDiscoveryService implements vscode.Disposable {
 			return undefined;
 		}
 
-		this.importedPaths.set(key, resolved);
+		this.tracking.addImported(resolved);
+		await this.persistTracking();
+
 		const remaining = this.workspaces.filter((ws) => normalizePathKey(ws.filePath) !== key);
 		remaining.push(workspace);
 		remaining.sort((a, b) => a.name.localeCompare(b.name));
 		this.workspaces = remaining;
+		this.activeWorkspacePath = workspace.filePath;
 		void vscode.commands.executeCommand(
 			'setContext',
 			'jdeveloper.hasWorkspace',
@@ -91,6 +112,39 @@ export class ApplicationDiscoveryService implements vscode.Disposable {
 		this.logWorkspaceSummary('Imported', workspace);
 		this._onDidChange.fire();
 		return workspace;
+	}
+
+	async closeApplication(jwsPath: string): Promise<JDeveloperWorkspace | undefined> {
+		const resolved = path.resolve(jwsPath);
+		const key = normalizePathKey(resolved);
+		const target = this.workspaces.find((ws) => normalizePathKey(ws.filePath) === key);
+		if (!target) {
+			return undefined;
+		}
+
+		this.tracking.closeApplication(resolved);
+		await this.persistTracking();
+
+		const remaining = this.workspaces.filter((ws) => normalizePathKey(ws.filePath) !== key);
+		this.workspaces = remaining;
+		this.activeWorkspacePath = resolveNextActiveWorkspacePath(
+			remaining,
+			resolved,
+			this.activeWorkspacePath
+		);
+		void vscode.commands.executeCommand(
+			'setContext',
+			'jdeveloper.hasWorkspace',
+			remaining.length > 0
+		);
+
+		logLine(
+			this.outputChannel,
+			`Closed application "${target.name}" (no files deleted) — ${target.filePath}`
+		);
+		this._onDidCloseWorkspace.fire(target);
+		this._onDidChange.fire();
+		return target;
 	}
 
 	private async tryParseWorkspace(jwsPath: string): Promise<JDeveloperWorkspace | undefined> {
@@ -126,6 +180,7 @@ export class ApplicationDiscoveryService implements vscode.Disposable {
 	}
 
 	dispose(): void {
+		this._onDidCloseWorkspace.dispose();
 		this._onDidChange.dispose();
 	}
 }

@@ -81,6 +81,12 @@
         "icon": "$(folder-opened)"
       },
       {
+        "command": "jdeveloper.closeApplication",
+        "title": "Close Application",
+        "category": "Xlogic",
+        "icon": "$(close)"
+      },
+      {
         "command": "jdeveloper.refresh",
         "title": "Refresh",
         "category": "Xlogic",
@@ -343,6 +349,11 @@
       }
     ],
     "menus": {
+      "commandPalette": [
+        {
+          "command": "jdeveloper.closeApplication"
+        }
+      ],
       "view/title": [
         {
           "command": "jdeveloper.syncJavaProject",
@@ -414,7 +425,17 @@
         {
           "command": "jdeveloper.syncJavaProject",
           "when": "view == jdeveloper.applications && viewItem == jdeveloper.application",
-          "group": "inline"
+          "group": "inline@1"
+        },
+        {
+          "command": "jdeveloper.closeApplication",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application",
+          "group": "inline@2"
+        },
+        {
+          "command": "jdeveloper.closeApplication",
+          "when": "view == jdeveloper.applications && viewItem == jdeveloper.application",
+          "group": "9_close@1"
         },
         {
           "command": "jdeveloper.syncJavaProject",

@@ -114,6 +114,17 @@ export class LiveClassSyncService implements vscode.Disposable {
 		return this.pendingRedeploy;
 	}
 
+	stopSessionIfMatchesWorkspace(workspaceFilePath: string): boolean {
+		if (!this.activeWorkspace) {
+			return false;
+		}
+		if (normalizePathKey(this.activeWorkspace.filePath) !== normalizePathKey(workspaceFilePath)) {
+			return false;
+		}
+		this.stopSession();
+		return true;
+	}
+
 	setExternalStatusBarManaged(managed: boolean): void {
 		this.externalStatusBarManaged = managed;
 		if (managed) {
