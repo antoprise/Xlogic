@@ -458,6 +458,57 @@ function parseExtensionJars(
 	}
 }
 
+const JERSEY_1X_MODULE_JARS = [
+	'com.sun.jersey.jersey-core.jar',
+	'com.sun.jersey.jersey-client.jar',
+	'com.sun.jersey.jersey-json.jar',
+	'com.sun.jersey.contribs.jersey-multipart.jar',
+	'com.sun.jersey.contribs.jersey-oauth.oauth-client.jar',
+	'com.sun.jersey.contribs.jersey-oauth.oauth-signature.jar',
+];
+
+function registerBuiltInOracleLibraries(
+	oracleHome: string,
+	definitions: Map<string, OracleLibraryDefinition>,
+	aliases: Map<string, string>
+): void {
+	const oracleCommonModulesDir = path.join(oracleHome, 'oracle_common', 'modules');
+	if (isDirectory(oracleCommonModulesDir)) {
+		const entries = JERSEY_1X_MODULE_JARS
+			.map((jarName) => path.join(oracleCommonModulesDir, jarName))
+			.filter((jarPath) => fs.existsSync(jarPath))
+			.map((jarPath) => ({ path: jarPath, expandManifest: false }));
+
+		if (entries.length > 0) {
+			for (const name of [
+				'JAX-RS Jersey 1.x',
+				'JAX-RS Jersey 1.x Client',
+				'JAX-RS Jersey 1.x (Bundled)',
+			]) {
+				if (!definitions.has(name)) {
+					definitions.set(name, {
+						name,
+						sourceFile: 'built-in:oracle_common/modules',
+						entries,
+					});
+				}
+			}
+			if (!aliases.has('Jersey 1.x')) {
+				aliases.set('Jersey 1.x', 'JAX-RS Jersey 1.x');
+			}
+			if (!aliases.has('Jersey 1.x Client')) {
+				aliases.set('Jersey 1.x Client', 'JAX-RS Jersey 1.x Client');
+			}
+		}
+	}
+}
+
+function getBundleVendorPrefix(jarPath: string): string | undefined {
+	const base = path.basename(jarPath).toLowerCase();
+	const parts = base.split('.');
+	return parts.length >= 4 ? `${parts.slice(0, 3).join('.')}.` : undefined;
+}
+
 export class OracleLibraryResolver {
 	private readonly catalogCache = new Map<string, OracleLibraryCatalog>();
 	private readonly manifestInfoCache = new Map<
@@ -480,11 +531,17 @@ export class OracleLibraryResolver {
 		};
 	}
 
-	resolveLibrary(libraryName: string): OracleLibraryResolutionResult {
-		return this.resolveLibraries([libraryName]);
+	resolveLibrary(
+		libraryName: string,
+		requiredPackages?: ReadonlySet<string>
+	): OracleLibraryResolutionResult {
+		return this.resolveLibraries([libraryName], requiredPackages);
 	}
 
-	resolveLibraries(libraryNames: readonly string[]): OracleLibraryResolutionResult {
+	resolveLibraries(
+		libraryNames: readonly string[],
+		requiredPackages?: ReadonlySet<string>
+	): OracleLibraryResolutionResult {
 		const catalog = this.getOrLoadCatalog();
 		const jars: string[] = [];
 		const addedJarKeys = new Set<string>();
@@ -531,7 +588,31 @@ export class OracleLibraryResolver {
 						const filtered = expandedCandidates.filter((jar) =>
 							jarContainsAnyPackage(jar, def.exportedPackages!)
 						);
-						const selected = filtered.length > 0 ? filtered : expandedCandidates;
+						const selected = [...(filtered.length > 0 ? filtered : expandedCandidates)];
+						if (requiredPackages && requiredPackages.size > 0) {
+							const extraMatched = expandedCandidates.filter((jar) =>
+								jarContainsAnyPackage(jar, requiredPackages)
+							);
+							const companionPrefixes = new Set<string>();
+							for (const jar of extraMatched) {
+								selected.push(jar);
+								const prefix = getBundleVendorPrefix(jar);
+								if (prefix) {
+									companionPrefixes.add(prefix);
+								}
+							}
+							if (companionPrefixes.size > 0) {
+								for (const jar of expandedCandidates) {
+									const base = path.basename(jar).toLowerCase();
+									if (
+										(base.includes('core') || base.includes('common')) &&
+										Array.from(companionPrefixes).some((prefix) => base.startsWith(prefix))
+									) {
+										selected.push(jar);
+									}
+								}
+							}
+						}
 						for (const jar of selected) {
 							const key = normalizeKey(jar);
 							if (!addedJarKeys.has(key)) {
@@ -595,6 +676,7 @@ export class OracleLibraryResolver {
 
 		const extDirs = collectExtensionJarDirs(this.homes.oracleHome, this.homes.jdevHome);
 		parseExtensionJars(extDirs, macros, definitions, aliases);
+		registerBuiltInOracleLibraries(this.homes.oracleHome, definitions, aliases);
 
 		const catalog: OracleLibraryCatalog = { definitions, aliases };
 		this.catalogCache.set(cacheKey, catalog);

@@ -3,7 +3,9 @@ import * as path from 'path';
 import { JDeveloperProject, JDeveloperWorkspace } from '../models/jdeveloperModel';
 import { OracleLibraryResolver } from '../libraries/oracleLibraryResolver';
 import {
+	collectImportedJavaPackages,
 	resolveSmartSourceExclusions,
+	SmartExternalSeedRoot,
 	SourceExclusionMode,
 } from './sourceImportResolver';
 import {
@@ -165,6 +167,44 @@ function collectKnownSourceRoots(
 	return roots;
 }
 
+function collectDependentExternalSeedRoots(
+	workspace: JDeveloperWorkspace,
+	targetProject: JDeveloperProject,
+	exclusionMode: SourceExclusionMode,
+	checkFs: boolean
+): SmartExternalSeedRoot[] {
+	const targetKey = normalizePathKey(targetProject.filePath);
+	const seeds: SmartExternalSeedRoot[] = [];
+	for (const wsProj of workspace.projects) {
+		if (normalizePathKey(wsProj.filePath) === targetKey) {
+			continue;
+		}
+		const dependsOnTarget = wsProj.projectDependencies.some(
+			(dep) => normalizePathKey(path.resolve(wsProj.rootDir, dep.projectPath)) === targetKey
+		);
+		if (!dependsOnTarget) {
+			continue;
+		}
+		const depSources = resolveProjectSourceRoots(wsProj.rootDir, wsProj.sourcePaths, checkFs);
+		for (const depRoot of depSources.roots) {
+			const explicit =
+				exclusionMode === 'off'
+					? []
+					: buildExclusionAttribute(
+							wsProj.sourcePatternFilters,
+							wsProj.rootDir,
+							depRoot.rawPath,
+							checkFs
+						).patterns;
+			seeds.push({
+				rootDir: depRoot.resolvedDir,
+				excludedPatterns: [...explicit, ...depRoot.nestedExcludes],
+			});
+		}
+	}
+	return seeds;
+}
+
 export function generateProjectAdapterPlan(
 	workspace: JDeveloperWorkspace,
 	project: JDeveloperProject,
@@ -198,6 +238,10 @@ export function generateProjectAdapterPlan(
 
 	let smartUnexcludedCount = 0;
 	const hasExplicitPatterns = perRootExclusions.some((ex) => ex.patterns.length > 0);
+	const externalSeedRoots =
+		exclusionMode === 'smart' && checkFs && hasExplicitPatterns
+			? collectDependentExternalSeedRoots(workspace, project, exclusionMode, checkFs)
+			: [];
 	const resolvedExplicitByRoot =
 		exclusionMode === 'smart' && checkFs && hasExplicitPatterns
 			? resolveSmartSourceExclusions(
@@ -205,11 +249,13 @@ export function generateProjectAdapterPlan(
 						rootDir: srcRoot.resolvedDir,
 						explicitPatterns: perRootExclusions[idx].patterns,
 						nestedExcludes: srcRoot.nestedExcludes,
-					}))
+					})),
+					externalSeedRoots
 				)
 			: perRootExclusions.map((ex) => ({ patterns: ex.patterns, unexcludedFiles: [] as string[] }));
 
 	let excludedPatternCount = 0;
+	const finalizedImportRoots: SmartExternalSeedRoot[] = [];
 	for (let i = 0; i < resolvedSources.roots.length; i++) {
 		const srcRoot = resolvedSources.roots[i];
 		const baseExclusion = perRootExclusions[i];
@@ -222,6 +268,7 @@ export function generateProjectAdapterPlan(
 			}
 		}
 		excludedPatternCount += mergedPatterns.length;
+		finalizedImportRoots.push({ rootDir: srcRoot.resolvedDir, excludedPatterns: mergedPatterns });
 
 		if (checkFs) {
 			for (const invalidDir of findInvalidPackageDirectories(
@@ -270,6 +317,10 @@ export function generateProjectAdapterPlan(
 	);
 
 	const knownSourceRoots = collectKnownSourceRoots(workspace, project);
+	const requiredPackages =
+		resolver && checkFs && finalizedImportRoots.length > 0
+			? collectImportedJavaPackages(finalizedImportRoots)
+			: undefined;
 	const libEntries = new Map<string, { path: string; exported: boolean }>();
 
 	const addLibEntry = (resolvedPath: string, exported: boolean): void => {
@@ -310,7 +361,7 @@ export function generateProjectAdapterPlan(
 		}
 
 		if (resolver) {
-			const res = resolver.resolveLibrary(lib.id);
+			const res = resolver.resolveLibrary(lib.id, requiredPackages);
 			for (const u of res.unresolvedLibraries) {
 				if (!unresolvedLibraries.includes(u)) {
 					unresolvedLibraries.push(u);

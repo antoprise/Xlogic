@@ -4,7 +4,11 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { generateProjectAdapterPlan } from '../src/core/adapter/eclipseProjectGenerator';
-import { resolveSmartSourceExclusions } from '../src/core/adapter/sourceImportResolver';
+import {
+	collectImportedJavaPackages,
+	resolveSmartSourceExclusions,
+	stripJavaComments,
+} from '../src/core/adapter/sourceImportResolver';
 import { JDeveloperProject, JDeveloperWorkspace } from '../src/core/models/jdeveloperModel';
 
 const tempDirs: string[] = [];
@@ -125,5 +129,95 @@ describe('sourceImportResolver', () => {
 		assert.equal(offPlan.smartUnexcludedCount, undefined);
 		assert.ok(offCp.includes('excluding="generated/"'));
 		assert.equal(offCp.includes('legacy'), false);
+	});
+
+	it('does not treat //** comments or /* inside string literals as block comments and supports cross-module seeds', () => {
+		const raw = [
+			'package com.app.service;',
+			'//** Spec Version 1.7',
+			'String x = "/* keep me";',
+			'/* block comment */',
+			'import com.app.data.TargetDao;',
+			'public class Caller { TargetDao d; }',
+		].join('\n');
+		const stripped = stripJavaComments(raw);
+		assert.ok(stripped.includes('import com.app.data.TargetDao;'));
+		assert.ok(stripped.includes('"/* keep me"'));
+		assert.equal(stripped.includes('block comment'), false);
+
+		const wsRoot = createTempDir('jdev-cross-mod-');
+		const modelRoot = path.join(wsRoot, 'Model');
+		const viewRoot = path.join(wsRoot, 'View');
+		const modelSrc = path.join(modelRoot, 'src');
+		const viewSrc = path.join(viewRoot, 'src');
+
+		writeJava(
+			modelSrc,
+			'com/app/service/SeedWithSlashStar.java',
+			'package com.app.service;\n//** Legacy header\nimport com.app.data.DirectDao;\npublic class SeedWithSlashStar { DirectDao dao; }\n'
+		);
+		writeJava(modelSrc, 'com/app/data/DirectDao.java', 'package com.app.data;\npublic class DirectDao {}\n');
+		writeJava(
+			modelSrc,
+			'com/app/data/CrossTarget.java',
+			'package com.app.data;\nimport com.app.data.CrossChain;\npublic class CrossTarget { CrossChain chain; }\n'
+		);
+		writeJava(modelSrc, 'com/app/data/CrossChain.java', 'package com.app.data;\npublic class CrossChain {}\n');
+		writeJava(modelSrc, 'com/app/data/UnusedDead.java', 'package com.app.data;\npublic class UnusedDead {}\n');
+		writeJava(
+			viewSrc,
+			'com/app/web/ViewBean.java',
+			'package com.app.web;\nimport com.app.data.CrossTarget;\nimport com.sun.jersey.api.client.Client;\npublic class ViewBean { CrossTarget target; Client client; }\n'
+		);
+
+		const modelProj: JDeveloperProject = {
+			name: 'Model',
+			filePath: path.join(modelRoot, 'Model.jpr'),
+			rootDir: modelRoot,
+			technologyScope: ['Java'],
+			sourcePaths: ['src/'],
+			sourcePatternFilters: [
+				'-com/app/data/DirectDao.java',
+				'-com/app/data/CrossTarget.java',
+				'-com/app/data/CrossChain.java',
+				'-com/app/data/UnusedDead.java',
+				'+**',
+			],
+			webContentPaths: [],
+			libraries: [],
+			projectDependencies: [],
+			deploymentProfiles: [],
+			warnings: [],
+		};
+		const viewProj: JDeveloperProject = {
+			name: 'View',
+			filePath: path.join(viewRoot, 'View.jpr'),
+			rootDir: viewRoot,
+			technologyScope: ['Java'],
+			sourcePaths: ['src/'],
+			sourcePatternFilters: ['+**'],
+			webContentPaths: [],
+			libraries: [],
+			projectDependencies: [{ projectPath: '../Model/Model.jpr' }],
+			deploymentProfiles: [],
+			warnings: [],
+		};
+		const ws: JDeveloperWorkspace = {
+			name: 'CrossApp',
+			filePath: path.join(wsRoot, 'CrossApp.jws'),
+			rootDir: wsRoot,
+			applicationSrcPaths: [],
+			projects: [modelProj, viewProj],
+			deploymentProfiles: [],
+			warnings: [],
+		};
+
+		const plan = generateProjectAdapterPlan(ws, modelProj, undefined, { sourceExclusionMode: 'smart' });
+		const cp = plan.files.find((f) => f.filePath.endsWith('.classpath'))?.content ?? '';
+		assert.equal(plan.smartUnexcludedCount, 3);
+		assert.ok(cp.includes('excluding="com/app/data/UnusedDead.java"'));
+
+		const imported = collectImportedJavaPackages([{ rootDir: viewSrc, excludedPatterns: [] }]);
+		assert.equal(imported.has('com/sun/jersey/api/client/'), true);
 	});
 });

@@ -335,4 +335,66 @@ describe('OracleLibraryResolver', () => {
 
 		assert.deepEqual(result.jars, [apiJar]);
 	});
+
+	it('resolves built-in Jersey 1.x libraries and pulls required umbrella packages with core companions', () => {
+		const oracleHome = createTempDir('jdev-jersey-home-');
+		const jdevHome = path.join(oracleHome, 'jdeveloper');
+		const wlsLibDir = path.join(oracleHome, 'wlserver', 'plugins', 'jdeveloper', 'libraries');
+		const modulesDir = path.join(oracleHome, 'oracle_common', 'modules');
+
+		fs.mkdirSync(path.join(jdevHome, 'jdev', 'extensions'), { recursive: true });
+		fs.mkdirSync(wlsLibDir, { recursive: true });
+		fs.mkdirSync(modulesDir, { recursive: true });
+
+		const wsApiJar = path.join(modulesDir, 'ws-api.jar');
+		const noiseJar = path.join(modulesDir, 'server-noise.jar');
+		const jerseyClientJar = path.join(modulesDir, 'com.sun.jersey.jersey-client.jar');
+		const jerseyCoreJar = path.join(modulesDir, 'com.sun.jersey.jersey-core.jar');
+		const umbrellaJar = path.join(modulesDir, 'umbrella-jaxws.jar');
+
+		fs.writeFileSync(wsApiJar, buildMinimalZip([{ name: 'javax/xml/ws/Service.class', content: 'cls' }]));
+		fs.writeFileSync(noiseJar, buildMinimalZip([{ name: 'weblogic/internal/Noise.class', content: 'cls' }]));
+		fs.writeFileSync(
+			jerseyClientJar,
+			buildMinimalZip([{ name: 'com/sun/jersey/api/client/Client.class', content: 'cls' }])
+		);
+		fs.writeFileSync(
+			jerseyCoreJar,
+			buildMinimalZip([{ name: 'com/sun/jersey/core/util/MultivaluedMapImpl.class', content: 'cls' }])
+		);
+		fs.writeFileSync(
+			umbrellaJar,
+			buildMinimalZip([
+				{
+					name: 'META-INF/MANIFEST.MF',
+					content:
+						'Manifest-Version: 1.0\r\nClass-Path: ws-api.jar server-noise.jar com.sun.jersey.jersey-client.jar com.sun.jersey.jersey-core.jar\r\n\r\n',
+					deflate: true,
+				},
+			])
+		);
+
+		fs.writeFileSync(
+			path.join(wlsLibDir, 'JAXWS.exports'),
+			'<?xml version="1.0" encoding="UTF-8"?>\n<lib-exports><package name="javax.xml.ws"/></lib-exports>\n'
+		);
+		fs.writeFileSync(
+			path.join(wlsLibDir, 'JAXWS.library'),
+			`<?xml version="1.0" encoding="UTF-8"?>
+<library name="Sample JAXWS" deployed="false" xmlns="http://xmlns.oracle.com/jdeveloper/1013/manifest-libraries">
+  <export-specification>JAXWS.exports</export-specification>
+  <classpath manifest="true" export="library">../../../../oracle_common/modules/umbrella-jaxws.jar</classpath>
+</library>`
+		);
+
+		const resolver = new OracleLibraryResolver(resolveOracleHomes(jdevHome));
+		const builtInJersey = resolver.resolveLibrary('Jersey 1.x');
+		assert.deepEqual(builtInJersey.jars, [jerseyCoreJar, jerseyClientJar]);
+
+		const demandResolved = resolver.resolveLibrary(
+			'Sample JAXWS',
+			new Set(['com/sun/jersey/api/client/'])
+		);
+		assert.deepEqual(demandResolved.jars, [wsApiJar, jerseyClientJar, jerseyCoreJar]);
+	});
 });
