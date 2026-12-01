@@ -675,6 +675,21 @@
           "type": "boolean",
           "default": true,
           "description": "Check for sibling JNDI application conflicts and shared port mismatches before deploying to WebLogic."
+        },
+        "jdeveloper.sourceExclusionMode": {
+          "type": "string",
+          "enum": [
+            "smart",
+            "strict",
+            "off"
+          ],
+          "enumDescriptions": [
+            "Transitively un-exclude .jpr-excluded .java files referenced by active sources via import or same-package usage (recommended).",
+            "Apply .jpr pattern-filters exclusions strictly as declared.",
+            "Do not emit .jpr pattern-filters exclusions in .classpath (keeps nested source-root exclusions)."
+          ],
+          "default": "smart",
+          "description": "Controls how JDeveloper .jpr pattern-filters exclusions are mapped into Eclipse JDT .classpath files."
         }
       }
     }

@@ -285,4 +285,60 @@ describe('eclipseProjectGenerator', () => {
 		const plan = generateProjectAdapterPlan(workspace, proj);
 		assert.deepEqual(plan.invalidPackageDirs, ['src/customs.cfsapi.resource']);
 	});
+
+	it('handles multiple/nested source roots, backslash normalization, dot-folder precision, allowlist filters, and src/ fallback', () => {
+		const wsRoot = createTempDir('jdev-generic-cp-');
+		const modelRoot = path.join(wsRoot, 'Model');
+		fs.mkdirSync(path.join(modelRoot, 'src', 'com', 'example', 'v1.0'), { recursive: true });
+		fs.mkdirSync(path.join(modelRoot, 'src', 'com', 'example', 'v1'), { recursive: true });
+		fs.mkdirSync(path.join(modelRoot, 'src', 'generated', 'com', 'example'), { recursive: true });
+		fs.mkdirSync(path.join(modelRoot, 'extra-src', 'com', 'example'), { recursive: true });
+		fs.writeFileSync(path.join(modelRoot, 'src', 'com', 'example', 'v1.0', 'Old.java'), '');
+		fs.writeFileSync(path.join(modelRoot, 'src', 'com', 'example', 'v1', 'Valid.java'), '');
+		fs.writeFileSync(path.join(modelRoot, 'src', 'com', 'example', 'Valid.java'), '');
+
+		const modelProj: JDeveloperProject = {
+			name: 'Model',
+			filePath: path.join(modelRoot, 'Model.jpr'),
+			rootDir: modelRoot,
+			technologyScope: ['Java'],
+			sourcePaths: ['src/', 'src\\generated\\', './extra-src/', 'src'],
+			sourcePatternFilters: ['-com/example/v1.0', '+**'],
+			webContentPaths: [],
+			libraries: [],
+			projectDependencies: [],
+			deploymentProfiles: [],
+			warnings: [],
+		};
+
+		const ws: JDeveloperWorkspace = {
+			name: 'GenericApp',
+			filePath: path.join(wsRoot, 'GenericApp.jws'),
+			rootDir: wsRoot,
+			applicationSrcPaths: [],
+			projects: [modelProj],
+			deploymentProfiles: [],
+			warnings: [],
+		};
+
+		const plan = generateProjectAdapterPlan(ws, modelProj);
+		const classpath = plan.files.find((f) => f.filePath.endsWith('.classpath'))?.content ?? '';
+
+		assert.ok(classpath.includes('<classpathentry kind="src" path="src" excluding="com/example/v1.0/|generated/"/>'));
+		assert.ok(classpath.includes('<classpathentry kind="src" path="src/generated"'));
+		assert.ok(classpath.includes('<classpathentry kind="src" path="extra-src"'));
+		assert.equal(classpath.includes('path="src/generated" excluding="generated/"'), false);
+		assert.equal(classpath.match(/kind="src" path="src"/g)?.length, 1);
+		assert.equal(classpath.includes('v1/'), false);
+		assert.deepEqual(plan.invalidPackageDirs, []);
+
+		const allowlistExcl = buildExclusionAttribute(['+com/example/**', '-**'], modelRoot, 'src/', true);
+		assert.equal(allowlistExcl.excluding, undefined);
+		assert.equal(allowlistExcl.including, 'com/example/**');
+
+		const fallbackProj: JDeveloperProject = { ...modelProj, sourcePaths: [], sourcePatternFilters: [] };
+		const fallbackCp =
+			generateProjectAdapterPlan(ws, fallbackProj).files.find((f) => f.filePath.endsWith('.classpath'))?.content ?? '';
+		assert.ok(fallbackCp.includes('<classpathentry kind="src" path="src"/>'));
+	});
 });

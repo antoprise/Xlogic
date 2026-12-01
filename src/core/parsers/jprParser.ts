@@ -1,6 +1,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import {
+	isExistingDirectory,
+	normalizeJprSourcePaths,
+} from '../adapter/sourceRootHelper';
+import {
 	JDeveloperLibraryRef,
 	JDeveloperProject,
 	JDeveloperProjectDependency,
@@ -214,6 +218,58 @@ function collectFilesystemWarnings(project: JDeveloperProject): void {
 	}
 }
 
+function parseSourceConfiguration(
+	projectRoot: JdevHashNode,
+	rootDir: string,
+	checkFileSystem: boolean
+): { sourcePaths: string[]; sourcePatternFilters: string[] } {
+	const rawPaths: string[] = [];
+	const rawFilters: string[] = [];
+
+	const pathsConfig = getHash(projectRoot, 'oracle.jdeveloper.model.PathsConfiguration');
+	const javaContentSet = getHash(pathsConfig, 'javaContentSet');
+	const hasExplicitContentSetUrlList =
+		Boolean(getList(javaContentSet, 'url-path')) ||
+		Boolean(getList(javaContentSet, 'source-path'));
+	rawPaths.push(...getUrlPaths(getList(javaContentSet, 'url-path')));
+	rawPaths.push(...getUrlPaths(getList(javaContentSet, 'source-path')));
+	rawFilters.push(...getStrings(getList(javaContentSet, 'pattern-filters')));
+
+	for (const constituent of getHashes(getList(javaContentSet, 'constituent-sets'))) {
+		rawPaths.push(...getUrlPaths(getList(constituent, 'url-path')));
+		rawPaths.push(...getUrlPaths(getList(constituent, 'source-path')));
+		rawFilters.push(...getStrings(getList(constituent, 'pattern-filters')));
+	}
+
+	const jProjectPaths = getHash(projectRoot, 'oracle.jdevimpl.config.JProjectPaths');
+	const legacySourceList = getList(jProjectPaths, 'sourcePath');
+	const additionalSourceList = getList(jProjectPaths, 'additionalSourcePath');
+	const legacySourceUrl = getUrl(jProjectPaths, 'sourcePath')?.['@_path'];
+	rawPaths.push(...getUrlPaths(legacySourceList));
+	rawPaths.push(...getUrlPaths(additionalSourceList));
+	if (legacySourceUrl) {
+		rawPaths.push(legacySourceUrl);
+	}
+
+	let sourcePaths = normalizeJprSourcePaths(rawPaths);
+	const hasExplicitDeclarations =
+		hasExplicitContentSetUrlList ||
+		rawPaths.length > 0;
+	if (sourcePaths.length === 0) {
+		if (checkFileSystem) {
+			if (isExistingDirectory(path.join(rootDir, 'src'))) {
+				sourcePaths = ['src/'];
+			}
+		} else if (!hasExplicitDeclarations) {
+			sourcePaths = ['src/'];
+		}
+	}
+
+	const sourcePatternFilters: string[] = [];
+	appendUniqueStrings(sourcePatternFilters, rawFilters);
+	return { sourcePaths, sourcePatternFilters };
+}
+
 export function parseJprContent(
 	xmlContent: string,
 	filePath: string,
@@ -230,14 +286,16 @@ export function parseJprContent(
 	const rootDir = path.dirname(resolvedPath);
 	const name = path.basename(resolvedPath, path.extname(resolvedPath));
 	const warnings: string[] = [];
+	const checkFileSystem = options?.checkFileSystem !== false;
 
 	const techScopeHash = getHash(projectRoot, 'oracle.ide.model.TechnologyScopeConfiguration');
 	const technologyScope = getStrings(getList(techScopeHash, 'technologyScope'));
 
-	const pathsConfig = getHash(projectRoot, 'oracle.jdeveloper.model.PathsConfiguration');
-	const javaContentSet = getHash(pathsConfig, 'javaContentSet');
-	const sourcePaths = getUrlPaths(getList(javaContentSet, 'url-path'));
-	const sourcePatternFilters = getStrings(getList(javaContentSet, 'pattern-filters'));
+	const { sourcePaths, sourcePatternFilters } = parseSourceConfiguration(
+		projectRoot,
+		rootDir,
+		checkFileSystem
+	);
 
 	const j2eeSettings = getHash(projectRoot, 'oracle.jdeveloper.model.J2eeSettings');
 	const webContentSet = getHash(j2eeSettings, 'webContentSet');
@@ -285,7 +343,7 @@ export function parseJprContent(
 		project.jdkReference = jdkReference;
 	}
 
-	if (options?.checkFileSystem !== false) {
+	if (checkFileSystem) {
 		collectFilesystemWarnings(project);
 	}
 

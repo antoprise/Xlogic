@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import * as assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseJprContent, parseJprFile } from '../src/core/parsers/jprParser';
 import { parseJwsFile } from '../src/core/parsers/jwsParser';
@@ -193,5 +195,48 @@ describe('JDeveloper .jpr parser', () => {
 			/missing <jpr:project> root/
 		);
 		await assert.rejects(() => parseJprFile(path.join(INVALID_DIR, 'does-not-exist.jpr')));
+	});
+
+	it('normalizes multiple source roots including backslashes, ./, constituent-sets, and falls back to src/', () => {
+		const multiSrcXml = `<?xml version = '1.0' encoding = 'UTF-8'?>
+<jpr:project xmlns:jpr="http://xmlns.oracle.com/ide/project">
+  <hash n="oracle.jdeveloper.model.PathsConfiguration">
+    <hash n="javaContentSet">
+      <list n="url-path">
+        <url path="src/"/>
+        <url path="src\\generated\\"/>
+        <url path="./extra-src/"/>
+        <url path="src"/>
+      </list>
+      <list n="constituent-sets">
+        <hash>
+          <list n="url-path">
+            <url path="gen-src"/>
+          </list>
+        </hash>
+      </list>
+    </hash>
+  </hash>
+</jpr:project>`;
+		const parsed = parseJprContent(multiSrcXml, '/virtual/Model.jpr', { checkFileSystem: false });
+		assert.deepEqual(parsed.sourcePaths, ['src/', 'src/generated/', 'extra-src/', 'gen-src/']);
+
+		const noPathsXml = `<?xml version = '1.0' encoding = 'UTF-8'?>
+<jpr:project xmlns:jpr="http://xmlns.oracle.com/ide/project"/>`;
+		const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'jdev-jpr-fallback-'));
+		try {
+			const withSrcDir = path.join(tmpRoot, 'WithSrc');
+			const withoutSrcDir = path.join(tmpRoot, 'WithoutSrc');
+			fs.mkdirSync(path.join(withSrcDir, 'src'), { recursive: true });
+			fs.mkdirSync(withoutSrcDir, { recursive: true });
+
+			const projWithSrc = parseJprContent(noPathsXml, path.join(withSrcDir, 'Model.jpr'));
+			assert.deepEqual(projWithSrc.sourcePaths, ['src/']);
+
+			const projWithoutSrc = parseJprContent(noPathsXml, path.join(withoutSrcDir, 'Empty.jpr'));
+			assert.deepEqual(projWithoutSrc.sourcePaths, []);
+		} finally {
+			fs.rmSync(tmpRoot, { recursive: true, force: true });
+		}
 	});
 });

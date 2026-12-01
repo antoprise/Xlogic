@@ -6,6 +6,7 @@ import {
 	ensureGitInfoExclude,
 	generateProjectAdapterPlan,
 	ProjectAdapterPlan,
+	SourceExclusionMode,
 } from '../core/adapter/eclipseProjectGenerator';
 import {
 	OracleLibraryResolver,
@@ -76,6 +77,7 @@ export class JavaProjectAdapterService {
 		const jdeveloperHome = config.get<string>('jdeveloperHome', '');
 		const javaHome = config.get<string>('javaHome', '');
 		const weblogicHome = config.get<string>('weblogicHome', '');
+		const sourceExclusionMode = config.get<SourceExclusionMode>('sourceExclusionMode', 'smart');
 
 		const homes = resolveOracleHomes(jdeveloperHome, weblogicHome);
 		if (!homes.valid) {
@@ -133,7 +135,9 @@ export class JavaProjectAdapterService {
 
 				for (const project of workspace.projects) {
 					progress.report({ message: `Preparing ${project.name}...` });
-					const plan = generateProjectAdapterPlan(workspace, project, activeResolver);
+					const plan = generateProjectAdapterPlan(workspace, project, activeResolver, {
+						sourceExclusionMode,
+					});
 					const conflicts = detectUnmanagedConflicts(plan.files);
 
 					if (conflicts.length > 0) {
@@ -253,6 +257,12 @@ export class JavaProjectAdapterService {
 			this.outputChannel,
 			`  [SYNC] ${plan.projectName}: wrote ${plan.files.length} files, ${plan.resolvedJarCount} JAR(s), ${plan.excludedPatternCount} exclusion pattern(s).`
 		);
+		if (plan.smartUnexcludedCount && plan.smartUnexcludedCount > 0) {
+			logLine(
+				this.outputChannel,
+				`    [INFO] Smart un-exclusion kept ${plan.smartUnexcludedCount} referenced .java file(s) on classpath.`
+			);
+		}
 		for (const skipped of plan.skippedEntries) {
 			logLine(this.outputChannel, `    [INFO] ${skipped}`);
 		}
