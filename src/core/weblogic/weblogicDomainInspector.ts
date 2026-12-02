@@ -4,6 +4,7 @@ import * as path from 'path';
 import { XMLParser, XMLValidator } from 'fast-xml-parser';
 import { normalizeCliPath } from '../deploy/ojdeployCommandBuilder';
 import { resolveOracleHomes } from '../libraries/oracleLibraryResolver';
+import { FAST_DOMAIN_MARKER_FILE } from '../server/fastDomainBuilder';
 
 export interface WebLogicAppDeployment {
 	name: string;
@@ -18,7 +19,7 @@ export interface WebLogicDataSource {
 	target?: string;
 }
 
-export type WebLogicDomainSource = 'configured' | 'jdeveloper-default' | 'oracle-home';
+export type WebLogicDomainSource = 'configured' | 'jdeveloper-default' | 'oracle-home' | 'xlogic-fast';
 
 export interface WebLogicDomainProfile {
 	id: string;
@@ -42,6 +43,7 @@ export interface WebLogicDomainProfile {
 	dataSources: WebLogicDataSource[];
 	source: WebLogicDomainSource;
 	isPrimaryJdev12c: boolean;
+	isFastBasicDomain?: boolean;
 }
 
 export interface ParsedWebLogicConfig {
@@ -62,6 +64,8 @@ export interface DiscoverDomainsOptions {
 	jdeveloperHome?: string;
 	weblogicHome?: string;
 	appDataDir?: string;
+	xlogicDomainsDir?: string;
+	additionalDomainHomes?: readonly string[];
 	platform?: NodeJS.Platform;
 }
 
@@ -290,7 +294,8 @@ function buildDisplayLabel(
 	domainName: string,
 	domainHome: string,
 	domainVersion: string | undefined,
-	source: WebLogicDomainSource
+	source: WebLogicDomainSource,
+	isFastBasicDomain = false
 ): { displayName: string; isPrimaryJdev12c: boolean } {
 	const parentDirName = path.basename(path.dirname(domainHome));
 
@@ -306,7 +311,8 @@ function buildDisplayLabel(
 		};
 	}
 
-	const versionTag = domainVersion ? ` (${domainVersion})` : '';
+	const fastSuffix = isFastBasicDomain ? ' · Fast' : '';
+	const versionTag = domainVersion ? ` (${domainVersion}${fastSuffix})` : isFastBasicDomain ? ' (Fast)' : '';
 	return {
 		displayName: `${domainName}${versionTag}`,
 		isPrimaryJdev12c: false,
@@ -361,11 +367,15 @@ export function inspectWebLogicDomain(
 			: `t3://${parsed.connectHost}:${parsed.listenPort}`;
 	const consoleUrl = `http://${parsed.connectHost}:${parsed.listenPort}/console`;
 
+	const isFastBasicDomain =
+		source === 'xlogic-fast' || isFile(path.join(normalizedHome, FAST_DOMAIN_MARKER_FILE));
+
 	const { displayName, isPrimaryJdev12c } = buildDisplayLabel(
 		parsed.domainName,
 		normalizedHome,
 		parsed.domainVersion,
-		source
+		source,
+		isFastBasicDomain
 	);
 
 	const profile: WebLogicDomainProfile = {
@@ -379,7 +389,7 @@ export function inspectWebLogicDomain(
 		listenPort: parsed.listenPort,
 		sslEnabled: parsed.sslEnabled,
 		adminUrl: effectiveAdminUrl,
-		consoleUrl,
+		consoleUrl: consoleUrl,
 		hasBootProperties,
 		startScriptPath,
 		stopScriptPath,
@@ -388,6 +398,7 @@ export function inspectWebLogicDomain(
 		dataSources: parsed.dataSources,
 		source,
 		isPrimaryJdev12c,
+		isFastBasicDomain,
 	};
 
 	if (parsed.domainVersion) {
@@ -407,16 +418,19 @@ function rankDomainProfile(profile: WebLogicDomainProfile): number {
 	if (profile.isPrimaryJdev12c) {
 		return 1;
 	}
-	if (profile.domainVersion?.startsWith('12.2.1.4')) {
+	if (profile.source === 'xlogic-fast' || profile.isFastBasicDomain) {
 		return 2;
 	}
-	if (profile.domainVersion?.startsWith('12.')) {
+	if (profile.domainVersion?.startsWith('12.2.1.4')) {
 		return 3;
 	}
-	if (profile.source === 'oracle-home') {
+	if (profile.domainVersion?.startsWith('12.')) {
 		return 4;
 	}
-	return 5;
+	if (profile.source === 'oracle-home') {
+		return 5;
+	}
+	return 6;
 }
 
 export function discoverLocalWebLogicDomains(
@@ -485,6 +499,37 @@ export function discoverLocalWebLogicDomains(
 				// Ignore unreadable domains directory
 			}
 		}
+	}
+
+	// 4. Xlogic Fast Basic Domains under ~/xlogic_domains (isolated in unit tests passing appDataDir)
+	const xlogicDomainsDir =
+		options.xlogicDomainsDir !== undefined
+			? options.xlogicDomainsDir
+			: options.appDataDir === undefined
+				? path.join(os.homedir(), 'xlogic_domains')
+				: '';
+	if (xlogicDomainsDir && isDirectory(xlogicDomainsDir)) {
+		try {
+			const entries = fs.readdirSync(xlogicDomainsDir, { withFileTypes: true });
+			for (const entry of entries) {
+				if (!entry.isDirectory()) {
+					continue;
+				}
+				tryAdd(path.join(xlogicDomainsDir, entry.name), 'xlogic-fast');
+			}
+		} catch {
+			// Ignore unreadable Xlogic domains directory
+		}
+	}
+
+	// 5. Additional user-registered domain homes (e.g. FastDomains in custom locations)
+	for (const extraHome of options.additionalDomainHomes ?? []) {
+		const trimmed = extraHome.trim();
+		if (trimmed.length === 0) {
+			continue;
+		}
+		const hasFastMarker = isFile(path.join(trimmed, FAST_DOMAIN_MARKER_FILE));
+		tryAdd(trimmed, hasFastMarker ? 'xlogic-fast' : 'configured');
 	}
 
 	return Array.from(discovered.values()).sort((a, b) => {

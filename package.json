@@ -319,6 +319,18 @@
         "title": "Environment Doctor",
         "category": "Xlogic",
         "icon": "$(pulse)"
+      },
+      {
+        "command": "jdeveloper.createFastDomain",
+        "title": "Create Fast Basic Domain (Clone DataSources)",
+        "category": "Xlogic",
+        "icon": "$(add)"
+      },
+      {
+        "command": "jdeveloper.renameServer",
+        "title": "Rename Server",
+        "category": "Xlogic",
+        "icon": "$(edit)"
       }
     ],
     "taskDefinitions": [
@@ -352,6 +364,9 @@
       "commandPalette": [
         {
           "command": "jdeveloper.closeApplication"
+        },
+        {
+          "command": "jdeveloper.renameServer"
         }
       ],
       "view/title": [
@@ -416,9 +431,14 @@
           "group": "navigation@3"
         },
         {
-          "command": "jdeveloper.openSettings",
+          "command": "jdeveloper.createFastDomain",
           "when": "view == jdeveloper.servers",
           "group": "1_more@1"
+        },
+        {
+          "command": "jdeveloper.openSettings",
+          "when": "view == jdeveloper.servers",
+          "group": "1_more@2"
         }
       ],
       "view/item/context": [
@@ -571,6 +591,11 @@
           "command": "jdeveloper.refreshWebLogicApps",
           "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal)",
           "group": "2_deploy@3"
+        },
+        {
+          "command": "jdeveloper.renameServer",
+          "when": "view == jdeveloper.servers && (viewItem == jdeveloper.weblogicServer.stopped || viewItem == jdeveloper.weblogicServer.running || viewItem == jdeveloper.weblogicServer.runningExternal || viewItem == jdeveloper.weblogicServer.busy || viewItem == jdeveloper.weblogicServer.portInUse)",
+          "group": "3_config@0"
         },
         {
           "command": "jdeveloper.setActiveWebLogicDomain",

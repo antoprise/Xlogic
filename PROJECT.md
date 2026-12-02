@@ -1,11 +1,11 @@
-# `vscode-jdeveloper` (`JDeveloper Tools`)
+# `Xlogic` (`vscode-jdeveloper`)
 
 ## Goal
-Build a VS Code extension acting as a non-invasive integration layer for **Oracle JDeveloper 12c** applications (Legacy Java EE, JDK 8, WebLogic) inside VS Code—without migrating projects to Maven/Gradle and without modifying legacy `.jws` or `.jpr` metadata files.
+Build a VS Code extension acting as a non-invasive integration layer for **Oracle JDeveloper 12c** applications (Legacy Java EE, JDK 8, WebLogic) inside VS Code—without migrating projects to Maven/Gradle and without modifying legacy `.jws` or `.jpr` metadata files. (Internal command and configuration IDs retain the `jdeveloper.*` namespace for compatibility.)
 
 ## Current Status
-- **Status:** Phase 7A.5 Implemented (Pending F5 Verification)
-- **Next Step:** Verify Phase 6.5 / 7A / 7A.5 via `Ctrl+F5` Extension Development Host (REST fast-path, Deployments auto-refresh, Fast Startup/Debug, Async Copy, Live Sync), then finalize Phase 7 VSIX packaging.
+- **Status:** Xlogic v1.0.0 Packaged & Verified (`81/81` unit tests passing across `18` suites; `xlogic-1.0.0.vsix` — 113.1 KB, 10 files)
+- **Next Step:** Optional manual `F5` / `.vsix` smoke test against real JDeveloper workspaces & WebLogic domains, or plan post-v1.0 enhancements.
 
 ## Scope & Non-Goals
 - **In-Scope:**
@@ -22,13 +22,13 @@ Build a VS Code extension acting as a non-invasive integration layer for **Oracl
 ## Code Modularity Rules
 - Keep source files focused and readable (~300–400 lines target per module; avoid monoliths >600 lines and avoid tiny micro-files).
 - Follow single-responsibility layering with strict acyclic dependencies:
-  - `src/core/`: Pure Node/domain logic (XML parsers, command builders, output parsers, exploded layout builders) — zero `vscode` API imports.
+  - `src/core/`: Pure Node/domain logic (XML parsers, command builders, output parsers, exploded layout builders, `src/core/adapter/` (`sourceRootHelper.ts`, `sourceImportResolver.ts`), and `src/core/workspace/` (`workspaceStateHelper.ts`)) — zero `vscode` API imports.
   - `src/services/`: Stateful VS Code integrations (process execution, SecretStorage credentials, server lifecycle, deployer wrapper, file watchers). Keep large facades thin (`weblogicServerService.ts`).
   - `src/commands/`: Grouped command registrations (`projectCommands.ts`, `serverCommands.ts`, `runDebugCommands.ts`); keep `extension.ts` limited to wiring `activate()` / `deactivate()`.
-  - `src/providers/`: Native `TreeDataProvider` and `TaskProvider` views (`ui/` presentation only).
+  - `src/providers/` & `src/ui/`: Native `TreeDataProvider`, `TaskProvider` views, `statusBarHub.ts`, and `weblogicLogTerminal.ts` (UI presentation only).
 
 ## Reuse-First Architecture
-- **VS Code Native APIs:** `viewsContainers`, `views`, `viewsWelcome`, `commands`, `configuration`, `TreeDataProvider`, `OutputChannel`, `TaskProvider`.
+- **VS Code Native APIs:** `viewsContainers`, `views`, `viewsWelcome`, `commands`, `configuration`, `TreeDataProvider`, `OutputChannel`, `TaskProvider`, `Pseudoterminal`, `TerminalLinkProvider`, `StatusBarItem`, `SecretStorage`, `QuickPick`.
 - **Companion Extensions:**
   - `redhat.java` (`extensionDependencies`): Java language support, IntelliSense, navigation.
   - `vscjava.vscode-java-debug` (`extensionPack`): Remote/local Java debugging.
@@ -46,10 +46,10 @@ Build a VS Code extension acting as a non-invasive integration layer for **Oracl
 - **Phase 6.5 — Fast Dev Mode & Live Web Sync (Implemented — Pending F5 Verification):** Exploded `-nostage` EAR/WAR deployment under `.jdev-vscode/exploded/`, XSD-safe `weblogic.xml` dev reload patching, automatic `<100ms` Live Web Sync on save via Status Bar, incremental Java recompile sync, and `Rebuild & Redeploy Exploded App`.
 - **Phase 7.0 — Modular Refactoring (Completed & Verified):** Extracted `weblogicOutputParser.ts` from `weblogicCommandBuilder.ts`; decomposed `weblogicServerService.ts` into `weblogicCredentialsService.ts`, `weblogicLifecycleService.ts`, `weblogicDeployerService.ts`, and a thin facade; moved command handlers from `extension.ts` into `src/commands/` (`projectCommands.ts`, `serverCommands.ts`, `runDebugCommands.ts`).
 - **Phase 7A — Performance Leap (Implemented — Pending F5 Verification):** Extracted `weblogicAppXmlPatcher.ts`, added `classSyncHelper.ts` + `LiveClassSyncService` (silent `.jdev-vscode/bin` sync & smart `ojmake64` skip), `DirectExplodedAssembler` (in-place diff assembly skipping 80 MB `.ear` zip/unzip with `ojdeploy64` fallback), and opt-in `weblogicFastSwap`.
-- **Phase 7A.5 — WLS REST Fast-Path, Auto-Refresh, Fast Startup & Async Copy (Implemented — Pending F5 Verification):** Added pure-Node `weblogicRestClient.ts` (`listAppDeployments`, `shutdownServer`, `deployApp`, `redeployApp`, `undeployApp` with HTTP `202` polling & automatic CLI fallback), live deployment state icons + automatic `Deployments` refresh, `DERBY_FLAG=false` + Fast Debug JDWP (`debugFlag=false`) + opt-in `fastServerStartup`, event-driven `waitForServerRunning()`, and bounded-concurrency async parallel copy.
+- **Phase 7A.5 — WLS REST Fast-Path, Auto-Refresh, Fast Startup & Async Copy (Implemented — Pending F5 Verification):** Added pure-Node `weblogicRestClient.ts` (`listAppDeployments`, `shutdownServer` with `SUSPENDING` graceful/`forceShutdown` escalation, `deployApp`, `redeployApp`, `undeployApp` with HTTP `202` polling & automatic CLI fallback), live deployment state icons + automatic `Deployments` refresh, `disableDerbyOnStart` (default `false`) + Fast Debug JDWP (`debugFlag=false`) + `fastServerStartup` (default `true`), event-driven `waitForServerRunning()`, and bounded-concurrency async parallel copy.
 - **Phase 7B — Superior UX, Conflict Guard & Environment Doctor (Implemented — Pending F5 Verification):** Added colorized `WebLogicLogTerminal` (`Pseudoterminal` + clickable Java stack traces via `weblogicLogFormatter.ts`), unified `StatusBarHub` with 9-action QuickPick, `PreFlightGuardService` + `preFlightConflictDetector.ts` (sibling JNDI & port mismatch guard), and read-only `EnvironmentDoctorService`.
-- **Phase 7C — Xlogic Rebrand, UX Polish & VSIX Packaging (Completed):** Rebranded to **Xlogic** (`xlogic` v1.0.0), added monochrome SVG & RGBA PNG icons, polished `viewsWelcome`/menus/Markdown tooltips, added generic transitive import un-exclusion (`jdeveloper.sourceExclusionMode`) + built-in Jersey 1.x mapping, updated docs/packaging rules, and built `.vsix` installer.
-- **Phase 7 — Hardening & Packaging (Completed):** Automated unit test suite and `.vsix` packaging ready for real-world usage.
+- **Phase 7C — Xlogic Rebrand, UX Polish & VSIX Packaging (Completed):** Rebranded to **Xlogic** (`xlogic` v1.0.0), added monochrome SVG & RGBA PNG icons, polished `viewsWelcome`/menus/Markdown tooltips/system-app undeploy guard, added Zero-Touch `Close Application` (`jdeveloper.closeApplication`) with `workspaceState` persistence (`workspaceStateHelper.ts`), added generic transitive import un-exclusion (`jdeveloper.sourceExclusionMode`) + built-in Jersey 1.x mapping, updated docs/packaging rules, and built `xlogic-1.0.0.vsix` (113.1 KB).
+- **Phase 7 — Hardening & Packaging (Completed & Verified):** `81/81` unit tests passing across `18` test suites and production `.vsix` packaging ready for real-world usage.
 
 ## MVP Criteria
 - Open and inspect `.jws`/`.jpr` workspaces read-only without changing legacy metadata.

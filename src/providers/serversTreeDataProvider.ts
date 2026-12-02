@@ -42,44 +42,45 @@ function formatStatusPresentation(
 } {
 	const activePrefix = isActive ? '★ ' : '';
 	const endpoint = `${domain.connectHost}:${domain.listenPort}`;
+	const fastTag = domain.isFastBasicDomain ? ' · Fast' : '';
 
 	switch (status.state) {
 		case 'running': {
 			const debugTag = status.debugMode ? ` [Debug :${status.debugPort ?? 8453}]` : '';
 			return {
-				description: `${activePrefix}Running${debugTag} • ${endpoint}`,
+				description: `${activePrefix}Running${debugTag} • ${domain.adminServerName}${fastTag} • ${endpoint}`,
 				icon: new vscode.ThemeIcon('server-process', new vscode.ThemeColor('testing.iconPassed')),
 				contextValue: 'jdeveloper.weblogicServer.running',
 			};
 		}
 		case 'runningExternal':
 			return {
-				description: `${activePrefix}Running (External) • ${endpoint}`,
+				description: `${activePrefix}Running (External) • ${domain.adminServerName}${fastTag} • ${endpoint}`,
 				icon: new vscode.ThemeIcon('server-process', new vscode.ThemeColor('testing.iconPassed')),
 				contextValue: 'jdeveloper.weblogicServer.runningExternal',
 			};
 		case 'starting':
 			return {
-				description: `${activePrefix}Starting... • ${endpoint}`,
+				description: `${activePrefix}Starting... • ${domain.adminServerName}${fastTag} • ${endpoint}`,
 				icon: new vscode.ThemeIcon('sync~spin'),
 				contextValue: 'jdeveloper.weblogicServer.busy',
 			};
 		case 'stopping':
 			return {
-				description: `${activePrefix}Stopping... • ${endpoint}`,
+				description: `${activePrefix}Stopping... • ${domain.adminServerName}${fastTag} • ${endpoint}`,
 				icon: new vscode.ThemeIcon('sync~spin'),
 				contextValue: 'jdeveloper.weblogicServer.busy',
 			};
 		case 'portInUse':
 			return {
-				description: `${activePrefix}Stopped (Port ${domain.listenPort} in use)`,
+				description: `${activePrefix}Stopped (Port ${domain.listenPort} in use) • ${domain.adminServerName}`,
 				icon: new vscode.ThemeIcon('warning', new vscode.ThemeColor('editorWarning.foreground')),
 				contextValue: 'jdeveloper.weblogicServer.portInUse',
 			};
 		case 'stopped':
 		default:
 			return {
-				description: `${activePrefix}Stopped • ${endpoint}`,
+				description: `${activePrefix}Stopped • ${domain.adminServerName}${fastTag} • ${endpoint}`,
 				icon: new vscode.ThemeIcon('server'),
 				contextValue: 'jdeveloper.weblogicServer.stopped',
 			};
@@ -401,8 +402,11 @@ export class ServersTreeDataProvider
 
 			children.push(buildDataSourcesGroup(domain));
 
+			const displayName = this.weblogicService.getDomainDisplayName(domain);
+			const defaultDisplayName = this.weblogicService.getDefaultDomainDisplayName(domain);
+
 			const node = new ServerTreeItem(
-				`${domain.adminServerName} · ${domain.displayName}`,
+				displayName,
 				index === 0 || isActive
 					? vscode.TreeItemCollapsibleState.Expanded
 					: vscode.TreeItemCollapsibleState.Collapsed,
@@ -413,8 +417,9 @@ export class ServersTreeDataProvider
 			node.iconPath = presentation.icon;
 			node.contextValue = presentation.contextValue;
 			node.tooltip = buildMarkdownTooltip([
-				`**Server:** \`${domain.adminServerName}\` (${presentation.description})`,
-				`**Domain:** \`${domain.domainName}\`${domain.domainVersion ? ` (${domain.domainVersion})` : ''}`,
+				`**Display Name:** \`${displayName}\`${displayName !== defaultDisplayName ? ` _(default: ${defaultDisplayName})_` : ''}`,
+				`**WebLogic Server:** \`${domain.adminServerName}\` (${presentation.description})`,
+				`**Domain:** \`${domain.domainName}\`${domain.domainVersion ? ` (${domain.domainVersion})` : ''}${domain.isFastBasicDomain ? ' · Fast Basic Domain' : ''}`,
 				status.state === 'running'
 					? `**Run Mode:** ${status.debugMode ? `Debug (JDWP :${status.debugPort ?? 8453})` : 'Standard Run'}`
 					: `**Run Mode:** ${status.state}`,

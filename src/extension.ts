@@ -14,6 +14,7 @@ import { ApplicationDiscoveryService } from './services/applicationDiscoveryServ
 import { BuildService } from './services/buildService';
 import { DeploymentService } from './services/deploymentService';
 import { EnvironmentDoctorService } from './services/environmentDoctorService';
+import { FastDomainService } from './services/fastDomainService';
 import { JavaProjectAdapterService } from './services/javaProjectAdapterService';
 import { LiveClassSyncService } from './services/liveClassSyncService';
 import { LiveWebSyncService } from './services/liveWebSyncService';
@@ -61,7 +62,13 @@ export function activate(context: vscode.ExtensionContext): void {
 		outputChannel,
 		context.secrets,
 		discoveryService,
-		deploymentService
+		deploymentService,
+		context.globalState
+	);
+	const fastDomainService = new FastDomainService(
+		outputChannel,
+		context.secrets,
+		weblogicService
 	);
 	const liveWebSyncService = new LiveWebSyncService(outputChannel);
 	const liveClassSyncService = new LiveClassSyncService(outputChannel);
@@ -166,6 +173,7 @@ export function activate(context: vscode.ExtensionContext): void {
 			statusBarHub,
 			logTerminal,
 			environmentDoctor,
+			fastDomainService,
 		}),
 		...registerRunDebugCommands({
 			runDebugService,

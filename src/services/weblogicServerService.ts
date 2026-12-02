@@ -52,7 +52,8 @@ export class WebLogicServerService implements vscode.Disposable {
 		private readonly jdevOutputChannel: vscode.OutputChannel,
 		secrets: vscode.SecretStorage,
 		private readonly discoveryService: ApplicationDiscoveryService,
-		private readonly deploymentService: DeploymentService
+		private readonly deploymentService: DeploymentService,
+		globalState?: vscode.Memento
 	) {
 		this.credentialsService = new WebLogicCredentialsService(jdevOutputChannel, secrets);
 		this.lifecycleService = new WebLogicLifecycleService(
@@ -66,7 +67,8 @@ export class WebLogicServerService implements vscode.Disposable {
 			},
 			(domain) => {
 				void this.deployerService.refreshLiveAppsSilentIfStored(domain);
-			}
+			},
+			globalState
 		);
 		this.deployerService = new WebLogicDeployerService(
 			jdevOutputChannel,
@@ -106,6 +108,18 @@ export class WebLogicServerService implements vscode.Disposable {
 
 	getDomains(): readonly WebLogicDomainProfile[] {
 		return this.lifecycleService.getDomains();
+	}
+
+	getDefaultDomainDisplayName(domain: WebLogicDomainProfile): string {
+		return this.lifecycleService.getDefaultDomainDisplayName(domain);
+	}
+
+	getDomainDisplayName(domain: WebLogicDomainProfile): string {
+		return this.lifecycleService.getDomainDisplayName(domain);
+	}
+
+	async renameDomain(domain?: WebLogicDomainProfile): Promise<void> {
+		return this.lifecycleService.renameDomain(domain);
 	}
 
 	getConfiguredDomainId(): string | undefined {
@@ -162,6 +176,10 @@ export class WebLogicServerService implements vscode.Disposable {
 
 	refreshDomains(probePorts = true): void {
 		this.lifecycleService.refreshDomains(probePorts);
+	}
+
+	async registerCustomDomain(domainHome: string): Promise<void> {
+		return this.lifecycleService.registerCustomDomain(domainHome);
 	}
 
 	async probeAllDomainPorts(): Promise<void> {

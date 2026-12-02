@@ -60,8 +60,9 @@ export class StatusBarHub implements vscode.Disposable {
 					? '$(sync~spin)'
 					: '$(server)';
 
+		const displayName = domain ? this.weblogicService.getDomainDisplayName(domain) : undefined;
 		const parts: string[] = [
-			domain ? `${serverIcon} ${domain.domainName}:${domain.listenPort}` : `${serverIcon} JDev`
+			domain && displayName ? `${serverIcon} ${displayName}:${domain.listenPort}` : `${serverIcon} Xlogic`
 		];
 
 		if (classSnap.pausedOnError) {
@@ -88,6 +89,7 @@ export class StatusBarHub implements vscode.Disposable {
 	 */
 	async openHubMenu(): Promise<void> {
 		const domain = this.resolveDisplayDomain();
+		const displayName = domain ? this.weblogicService.getDomainDisplayName(domain) : undefined;
 		const webSnap = this.liveWebSyncService.getStatusSnapshot();
 		const classSnap = this.liveClassSyncService.getStatusSnapshot();
 		const serverState = domain ? this.weblogicService.getServerStatus(domain).state : 'stopped';
@@ -95,7 +97,7 @@ export class StatusBarHub implements vscode.Disposable {
 		const items: HubMenuItem[] = [
 			{
 				label: '$(play) Run on WebLogic',
-				description: domain ? `${domain.displayName} (:${domain.listenPort})` : 'Select domain & run',
+				description: domain && displayName ? `${displayName} (:${domain.listenPort})` : 'Select domain & run',
 				commandId: 'jdeveloper.runOnWebLogic'
 			},
 			{
@@ -126,12 +128,12 @@ export class StatusBarHub implements vscode.Disposable {
 			},
 			{
 				label: '$(play-circle) Start WebLogic',
-				description: domain ? `${domain.displayName} (${serverState})` : 'Start WebLogic domain',
+				description: domain && displayName ? `${displayName} (${serverState})` : 'Start WebLogic domain',
 				commandId: 'jdeveloper.startWebLogic'
 			},
 			{
 				label: '$(debug-stop) Stop WebLogic',
-				description: domain ? `Stop ${domain.displayName}` : 'Stop WebLogic domain',
+				description: displayName ? `Stop ${displayName}` : 'Stop WebLogic domain',
 				commandId: 'jdeveloper.stopWebLogic'
 			},
 			{
@@ -147,9 +149,9 @@ export class StatusBarHub implements vscode.Disposable {
 		];
 
 		const picked = await vscode.window.showQuickPick(items, {
-			placeHolder: domain
-				? `JDeveloper Hub — ${domain.displayName} (${serverState})`
-				: 'JDeveloper Hub — Select an action'
+			placeHolder: displayName
+				? `Xlogic Hub — ${displayName} (${serverState})`
+				: 'Xlogic Hub — Select an action'
 		});
 		if (picked) {
 			await vscode.commands.executeCommand(picked.commandId);
@@ -168,9 +170,10 @@ export class StatusBarHub implements vscode.Disposable {
 		classSnap: ReturnType<LiveClassSyncService['getStatusSnapshot']>,
 		javaDebugActive: boolean
 	): string {
+		const displayName = domain ? this.weblogicService.getDomainDisplayName(domain) : undefined;
 		const lines: string[] = [
-			domain
-				? `WebLogic: ${domain.displayName} (${serverState}, ${domain.adminUrl})`
+			domain && displayName
+				? `WebLogic: ${displayName} (${domain.adminServerName}, ${serverState}, ${domain.adminUrl})`
 				: 'WebLogic: No domain discovered'
 		];
 		if (webSnap.active) {

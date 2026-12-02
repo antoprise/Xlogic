@@ -2,6 +2,13 @@ import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
 import * as net from 'net';
 import * as vscode from 'vscode';
+import { normalizeCliPath } from '../core/deploy/ojdeployCommandBuilder';
+import {
+	extractDefaultServerDisplayName,
+	getServerAliases,
+	getServerDisplayName,
+	setServerAlias,
+} from '../core/server/serverAliasHelper';
 import {
 	buildStartWebLogicCommand,
 	buildStopWebLogicCommand,
@@ -48,6 +55,7 @@ interface ManagedServerEntry {
 
 const PORT_POLL_INTERVAL_MS = 8000;
 const PORT_PROBE_TIMEOUT_MS = 600;
+const REGISTERED_DOMAINS_STATE_KEY = 'xlogic.registeredDomains';
 
 function logLine(channel: vscode.OutputChannel, message: string): void {
 	channel.appendLine(`[${new Date().toISOString()}] ${maskSensitiveLogLine(message)}`);
@@ -106,7 +114,8 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 		private readonly credentialsService: WebLogicCredentialsService,
 		private readonly onFailure: (options: WebLogicFailureNotificationOptions) => Promise<void>,
 		private readonly onDomainAppsInvalidated: (domainId: string) => void,
-		private readonly onServerReady?: (domain: WebLogicDomainProfile) => void
+		private readonly onServerReady?: (domain: WebLogicDomainProfile) => void,
+		private readonly globalState?: vscode.Memento
 	) {
 		this.refreshDomains(false);
 		this.startStatusPolling();
@@ -118,6 +127,16 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 
 	getDomains(): readonly WebLogicDomainProfile[] {
 		return this.domains;
+	}
+
+	getDefaultDomainDisplayName(domain: WebLogicDomainProfile): string {
+		return extractDefaultServerDisplayName(domain);
+	}
+
+	getDomainDisplayName(domain: WebLogicDomainProfile): string {
+		const defaultName = this.getDefaultDomainDisplayName(domain);
+		const aliases = getServerAliases(this.globalState);
+		return getServerDisplayName(domain.domainHome, defaultName, aliases);
 	}
 
 	getConfiguredDomainId(): string | undefined {
@@ -310,17 +329,31 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 		const configuredDomainHome = config.get<string>('weblogicDomainHome', '');
 		const jdeveloperHome = config.get<string>('jdeveloperHome', '');
 		const weblogicHome = config.get<string>('weblogicHome', '');
+		const additionalDomainHomes =
+			this.globalState?.get<string[]>(REGISTERED_DOMAINS_STATE_KEY, []) ?? [];
 
 		this.domains = discoverLocalWebLogicDomains({
 			configuredDomainHome,
 			jdeveloperHome,
 			weblogicHome,
+			additionalDomainHomes,
 		});
 
 		this._onDidChange.fire();
 		if (probePorts) {
 			void this.probeAllDomainPorts();
 		}
+	}
+
+	async registerCustomDomain(domainHome: string): Promise<void> {
+		const normalized = normalizeCliPath(domainHome);
+		const existing = this.globalState?.get<string[]>(REGISTERED_DOMAINS_STATE_KEY, []) ?? [];
+		const targetId = normalizeDomainId(normalized);
+		const alreadyPresent = existing.some((item) => normalizeDomainId(item) === targetId);
+		if (!alreadyPresent && this.globalState) {
+			await this.globalState.update(REGISTERED_DOMAINS_STATE_KEY, [...existing, normalized]);
+		}
+		this.refreshDomains(true);
 	}
 
 	async probeAllDomainPorts(): Promise<void> {
@@ -417,8 +450,8 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 				const status = this.getServerStatus(domain);
 				const primaryTag = domain.isPrimaryJdev12c ? ' ★ Primary 12.2.1.4' : '';
 				return {
-					label: `${domain.adminServerName} · ${domain.displayName}${primaryTag}`,
-					description: `${status.state} • ${domain.connectHost}:${domain.listenPort} • ${domain.dataSources.length} DS`,
+					label: `${this.getDomainDisplayName(domain)}${primaryTag}`,
+					description: `${status.state} • ${domain.adminServerName} • ${domain.connectHost}:${domain.listenPort} • ${domain.dataSources.length} DS`,
 					detail: domain.domainHome,
 					domain,
 				};
@@ -428,11 +461,54 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 		return picked?.domain;
 	}
 
+	async renameDomain(domain?: WebLogicDomainProfile): Promise<void> {
+		const target = domain ?? (await this.pickDomain('Select WebLogic server to rename'));
+		if (!target) {
+			return;
+		}
+		if (!this.globalState) {
+			vscode.window.showWarningMessage('Unable to store server alias (extension state unavailable).');
+			return;
+		}
+
+		const defaultName = this.getDefaultDomainDisplayName(target);
+		const currentName = this.getDomainDisplayName(target);
+		const entered = await vscode.window.showInputBox({
+			title: `Rename Server — ${currentName}`,
+			prompt: `Leave empty to reset to default name (${defaultName})`,
+			value: currentName,
+			ignoreFocusOut: true,
+		});
+		if (entered === undefined) {
+			return;
+		}
+
+		const trimmed = entered.trim();
+		const nextAlias = trimmed.length === 0 || trimmed === defaultName ? undefined : trimmed;
+		await setServerAlias(this.globalState, target.domainHome, nextAlias);
+		this._onDidChange.fire();
+
+		if (nextAlias) {
+			logLine(
+				this.jdevOutputChannel,
+				`Renamed server "${defaultName}" to "${nextAlias}" (${target.domainHome})`
+			);
+			vscode.window.showInformationMessage(`Server renamed to "${nextAlias}".`);
+		} else {
+			logLine(
+				this.jdevOutputChannel,
+				`Reset server alias for "${defaultName}" (${target.domainHome})`
+			);
+			vscode.window.showInformationMessage(`Server name reset to default "${defaultName}".`);
+		}
+	}
+
 	async setActiveDomain(domain?: WebLogicDomainProfile): Promise<void> {
 		const target = domain ?? (await this.pickDomain('Select WebLogic domain to set as Active'));
 		if (!target) {
 			return;
 		}
+		const displayName = this.getDomainDisplayName(target);
 		await vscode.workspace
 			.getConfiguration('jdeveloper')
 			.update(
@@ -442,10 +518,10 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 			);
 		logLine(
 			this.jdevOutputChannel,
-			`Set active WebLogic domain: ${target.displayName} (${target.domainHome})`
+			`Set active WebLogic domain: ${displayName} (${target.domainHome})`
 		);
 		this.refreshDomains(true);
-		vscode.window.showInformationMessage(`Active WebLogic Domain set to "${target.displayName}".`);
+		vscode.window.showInformationMessage(`Active WebLogic Domain set to "${displayName}".`);
 	}
 
 	async startServer(
@@ -486,7 +562,8 @@ export class WebLogicLifecycleService implements vscode.Disposable {
 		const config = vscode.workspace.getConfiguration('jdeveloper');
 		const debugMode = options?.debugMode === true;
 		const debugPort = config.get<number>('weblogicDebugPort', 8453);
-		const disableDerby = config.get<boolean>('disableDerbyOnStart', false);
+		const disableDerby =
+			target.isFastBasicDomain === true || config.get<boolean>('disableDerbyOnStart', false);
 		const fastServerStartup = config.get<boolean>('fastServerStartup', true);
 
 		const spec = buildStartWebLogicCommand({

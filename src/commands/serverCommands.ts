@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { resolveExpectedArchivePath } from '../core/deploy/ojdeployCommandBuilder';
 import { ServersTreeDataProvider } from '../providers/serversTreeDataProvider';
 import { EnvironmentDoctorService } from '../services/environmentDoctorService';
+import { FastDomainService } from '../services/fastDomainService';
 import { WebLogicServerService } from '../services/weblogicServerService';
 import { StatusBarHub } from '../ui/statusBarHub';
 import { WebLogicLogTerminal } from '../ui/weblogicLogTerminal';
@@ -13,13 +14,21 @@ export interface ServerCommandDependencies {
 	statusBarHub: StatusBarHub;
 	logTerminal: WebLogicLogTerminal;
 	environmentDoctor: EnvironmentDoctorService;
+	fastDomainService: FastDomainService;
 }
 
 /**
  * Registers WebLogic Server lifecycle, credential, and `weblogic.Deployer` commands.
  */
 export function registerServerCommands(deps: ServerCommandDependencies): vscode.Disposable[] {
-	const { weblogicService, serversProvider, statusBarHub, logTerminal, environmentDoctor } = deps;
+	const {
+		weblogicService,
+		serversProvider,
+		statusBarHub,
+		logTerminal,
+		environmentDoctor,
+		fastDomainService,
+	} = deps;
 
 	return [
 		vscode.commands.registerCommand(
@@ -61,6 +70,13 @@ export function registerServerCommands(deps: ServerCommandDependencies): vscode.
 			'jdeveloper.setActiveWebLogicDomain',
 			async (target?: CommandTargetArg) => {
 				await weblogicService.setActiveDomain(target?.domain);
+			}
+		),
+
+		vscode.commands.registerCommand(
+			'jdeveloper.renameServer',
+			async (target?: CommandTargetArg) => {
+				await weblogicService.renameDomain(target?.domain);
 			}
 		),
 
@@ -164,6 +180,14 @@ export function registerServerCommands(deps: ServerCommandDependencies): vscode.
 			'jdeveloper.runEnvironmentDoctor',
 			async () => {
 				await environmentDoctor.runDoctor();
+			}
+		),
+
+		vscode.commands.registerCommand(
+			'jdeveloper.createFastDomain',
+			async () => {
+				await fastDomainService.createFastDomain();
+				serversProvider.refresh();
 			}
 		),
 	];
