@@ -1,9 +1,15 @@
 import * as http from 'http';
 import * as https from 'https';
 import {
+	isRestAsyncJobPending,
+	mapAdminUrlToRestBaseUrl,
+} from './weblogicEditLockHelper';
+import {
 	isServerAlreadyStoppingError,
 	parseVersionedAppReference,
 } from './weblogicOutputParser';
+
+export { mapAdminUrlToRestBaseUrl };
 
 export interface WebLogicRestAppInfo {
 	name: string;
@@ -46,15 +52,6 @@ interface HttpJsonResponse {
 }
 
 const FALLBACK_STATUSES = new Set([400, 403, 404, 405, 415, 501]);
-
-export function mapAdminUrlToRestBaseUrl(adminUrl: string): string {
-	const trimmed = adminUrl.trim().replace(/\/+$/, '');
-	if (/^t3s:\/\//i.test(trimmed)) { return trimmed.replace(/^t3s:\/\//i, 'https://'); }
-	if (/^iiops:\/\//i.test(trimmed)) { return trimmed.replace(/^iiops:\/\//i, 'https://'); }
-	if (/^t3:\/\//i.test(trimmed)) { return trimmed.replace(/^t3:\/\//i, 'http://'); }
-	if (/^iiop:\/\//i.test(trimmed)) { return trimmed.replace(/^iiop:\/\//i, 'http://'); }
-	return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-}
 
 function asRecord(v: unknown): Record<string, unknown> | undefined {
 	return typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
@@ -106,7 +103,7 @@ function resolveJobUrl(res: HttpJsonResponse, baseUrl: string): string | undefin
 			const linkRec = asRecord(link);
 			const rel = readStr(linkRec, 'rel')?.toLowerCase();
 			const linkHref = readStr(linkRec, 'href');
-			if (linkHref && (rel === 'self' || rel === 'job')) { return new URL(linkHref, baseUrl).toString(); }
+			if (linkHref && (rel === 'self' || rel === 'job' || rel === 'status')) { return new URL(linkHref, baseUrl).toString(); }
 		}
 	}
 	return undefined;
@@ -234,9 +231,9 @@ export class WebLogicRestClient {
 
 	private async handleAsyncResult(res: HttpJsonResponse): Promise<WebLogicRestResult<void>> {
 		if (!res.ok) { return classifyHttpError<void>(res); }
-		if (res.statusCode !== 202) { return { ok: true, statusCode: res.statusCode, isAuthError: false, fallbackToCli: false }; }
+		if (!isRestAsyncJobPending(res.statusCode, res.data)) { return { ok: true, statusCode: res.statusCode, isAuthError: false, fallbackToCli: false }; }
 		const jobUrl = resolveJobUrl(res, this.baseUrl);
-		if (!jobUrl) { return { ok: false, statusCode: 202, isAuthError: false, fallbackToCli: true, message: 'HTTP 202 response omitted deployment job URL.' }; }
+		if (!jobUrl) { return { ok: false, statusCode: res.statusCode ?? 202, isAuthError: false, fallbackToCli: true, message: `HTTP ${res.statusCode ?? 202} response omitted deployment job URL.` }; }
 
 		const deadline = Date.now() + this.jobTimeoutMs;
 		while (Date.now() < deadline) {

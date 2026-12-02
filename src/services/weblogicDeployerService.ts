@@ -8,10 +8,13 @@ import {
 	matchesExistingArchiveDeployment,
 	matchesExistingExplodedDeployment,
 	resolveWebLogicJar,
+	WebLogicDeployerCommandRequest,
 } from '../core/weblogic/weblogicCommandBuilder';
+import { tryReleaseStaleEditLock } from '../core/weblogic/weblogicEditLockHelper';
 import {
 	extractPreviouslyDeployedVersion,
 	extractWebLogicErrorSummary,
+	isEditLockError,
 	isExistingDeploymentConflictError,
 	isWebLogicAuthError,
 	maskSensitiveArgs,
@@ -278,6 +281,70 @@ export class WebLogicDeployerService implements vscode.Disposable {
 		this._onDidChange.fire();
 	}
 
+	private async runDeployerWithEditLockRecovery(
+		specRequest: WebLogicDeployerCommandRequest,
+		options: {
+			adminUrl: string;
+			creds: WebLogicCredentials;
+			logLabel?: string;
+			showProgress: boolean;
+			silentOutput: boolean;
+		}
+	): Promise<{
+		exitCode: number | null;
+		stdout: string;
+		combinedOutput: string;
+		cancelled: boolean;
+		spawnError?: string;
+	}> {
+		const spec = buildWebLogicDeployerCommand(specRequest);
+		if (!options.silentOutput) {
+			this.jdevOutputChannel.show(true);
+			if (options.logLabel) {
+				logLine(this.jdevOutputChannel, options.logLabel);
+			}
+			logLine(this.jdevOutputChannel, `Executable: ${spec.executablePath}`);
+			logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
+		}
+		let result = await this.runDeployerProcess(spec, options.showProgress, options.silentOutput);
+
+		if (
+			result.exitCode !== 0 &&
+			!result.cancelled &&
+			!result.spawnError &&
+			isEditLockError(result.combinedOutput)
+		) {
+			logLine(
+				this.jdevOutputChannel,
+				'[WARN] [WebLogic] Domain edit lock conflict ([Deployer:149163]) detected; waiting 2.5s and retrying with -usenonexclusivelock...'
+			);
+			await new Promise((resolve) => setTimeout(resolve, 2500));
+			if (this.isRestApiEnabled()) {
+				const lockRes = await tryReleaseStaleEditLock({
+					adminUrl: options.adminUrl,
+					username: options.creds.username,
+					password: options.creds.password,
+				});
+				if (lockRes.cancelled) {
+					logLine(
+						this.jdevOutputChannel,
+						`[WebLogic] (REST) Released stale edit lock owned by "${options.creds.username}".`
+					);
+				}
+			}
+			const retrySpec = buildWebLogicDeployerCommand({
+				...specRequest,
+				useNonExclusiveLock: true,
+			});
+			logLine(
+				this.jdevOutputChannel,
+				`[WebLogic] Retrying ${specRequest.action} with -usenonexclusivelock...`
+			);
+			result = await this.runDeployerProcess(retrySpec, options.showProgress, options.silentOutput);
+		}
+		return result;
+	}
+
 	private async runDeployOrRedeployWithRestFallback(options: {
 		target: WebLogicDomainProfile;
 		adminUrl: string;
@@ -331,27 +398,44 @@ export class WebLogicDeployerService implements vscode.Disposable {
 				this.jdevOutputChannel,
 				`[WebLogic] (REST) ${options.action} unavailable (${restRes.message ?? 'fallback'}); falling back to weblogic.Deployer CLI...`
 			);
+			if (isEditLockError(restRes.message ?? '') || /timed\s+out/i.test(restRes.message ?? '')) {
+				const lockRes = await tryReleaseStaleEditLock({
+					adminUrl: options.adminUrl,
+					username: options.creds.username,
+					password: options.creds.password,
+				});
+				if (lockRes.cancelled) {
+					logLine(
+						this.jdevOutputChannel,
+						`[WebLogic] (REST) Released stale edit lock owned by "${options.creds.username}" before CLI fallback.`
+					);
+				}
+				await new Promise((resolve) => setTimeout(resolve, 1000));
+			}
 		}
 
-		const spec = buildWebLogicDeployerCommand({
-			javaHome: options.prereqs.javaHome,
-			weblogicJarPath: options.prereqs.weblogicJarPath,
-			adminUrl: options.adminUrl,
-			username: options.creds.username,
-			password: options.creds.password,
-			action: options.action,
-			appName: options.appName,
-			targetServer: options.target.adminServerName,
-			archivePath: options.action === 'deploy' ? options.sourcePath : undefined,
-			nostage: options.action === 'deploy' && options.nostage,
-			verbose: true,
-		});
-
-		this.jdevOutputChannel.show(true);
-		logLine(this.jdevOutputChannel, options.logLabel);
-		logLine(this.jdevOutputChannel, `Executable: ${spec.executablePath}`);
-		logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
-		return this.runDeployerProcess(spec, true, false);
+		return this.runDeployerWithEditLockRecovery(
+			{
+				javaHome: options.prereqs.javaHome,
+				weblogicJarPath: options.prereqs.weblogicJarPath,
+				adminUrl: options.adminUrl,
+				username: options.creds.username,
+				password: options.creds.password,
+				action: options.action,
+				appName: options.appName,
+				targetServer: options.target.adminServerName,
+				archivePath: options.action === 'deploy' ? options.sourcePath : undefined,
+				nostage: options.action === 'deploy' && options.nostage,
+				verbose: true,
+			},
+			{
+				adminUrl: options.adminUrl,
+				creds: options.creds,
+				logLabel: options.logLabel,
+				showProgress: true,
+				silentOutput: false,
+			}
+		);
 	}
 
 	async deployArchiveToWebLogic(options: {
@@ -723,24 +807,27 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			);
 		}
 
-		const spec = buildWebLogicDeployerCommand({
-			javaHome: prereqs.javaHome,
-			weblogicJarPath: prereqs.weblogicJarPath,
-			adminUrl,
-			username: creds.username,
-			password: creds.password,
-			action: 'undeploy',
-			appName: ref.name,
-			appVersion: ref.appVersion,
-			targetServer: target.adminServerName,
-			verbose: true,
-		});
-
-		this.jdevOutputChannel.show(true);
-		logLine(this.jdevOutputChannel, `Starting WebLogic ${spec.label}`);
-		logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
-
-		const result = await this.runDeployerProcess(spec, true, false);
+		const result = await this.runDeployerWithEditLockRecovery(
+			{
+				javaHome: prereqs.javaHome,
+				weblogicJarPath: prereqs.weblogicJarPath,
+				adminUrl,
+				username: creds.username,
+				password: creds.password,
+				action: 'undeploy',
+				appName: ref.name,
+				appVersion: ref.appVersion,
+				targetServer: target.adminServerName,
+				verbose: true,
+			},
+			{
+				adminUrl,
+				creds,
+				logLabel: `Starting WebLogic Undeploy ${ref.name} (${adminUrl})`,
+				showProgress: true,
+				silentOutput: false,
+			}
+		);
 		if (result.exitCode === 0) {
 			this.pruneLiveAppCaches(target, ref.name, ref.appVersion, false);
 			this.syncAfterMutation(target, creds);
@@ -819,33 +906,34 @@ export class WebLogicDeployerService implements vscode.Disposable {
 			targetServer: string | undefined,
 			allVersions: boolean
 		) => {
-			const spec = buildWebLogicDeployerCommand({
-				javaHome: prereqs.javaHome,
-				weblogicJarPath: prereqs.weblogicJarPath,
-				adminUrl,
-				username: creds.username,
-				password: creds.password,
-				action: 'undeploy',
-				appName: targetName,
-				appVersion: allVersions ? undefined : targetVersion,
-				allVersions,
-				targetServer,
-				verbose: true,
-			});
-
 			const versionNote = allVersions
 				? ' (all versions)'
 				: targetVersion
 					? ` (version "${targetVersion}")`
 					: '';
 			const scopeNote = targetServer ? ` from ${targetServer}` : ' (untargeted fallback)';
-			this.jdevOutputChannel.show(true);
-			logLine(
-				this.jdevOutputChannel,
-				`[WebLogic] Undeploying "${targetName}"${versionNote}${scopeNote}...`
+			return this.runDeployerWithEditLockRecovery(
+				{
+					javaHome: prereqs.javaHome,
+					weblogicJarPath: prereqs.weblogicJarPath,
+					adminUrl,
+					username: creds.username,
+					password: creds.password,
+					action: 'undeploy',
+					appName: targetName,
+					appVersion: allVersions ? undefined : targetVersion,
+					allVersions,
+					targetServer,
+					verbose: true,
+				},
+				{
+					adminUrl,
+					creds,
+					logLabel: `[WebLogic] Undeploying "${targetName}"${versionNote}${scopeNote}...`,
+					showProgress: true,
+					silentOutput: false,
+				}
 			);
-			logLine(this.jdevOutputChannel, `Arguments: ${maskSensitiveArgs(spec.args).join(' ')}`);
-			return this.runDeployerProcess(spec, true, false);
 		};
 
 		let result = await runUndeployAttempt(domain.adminServerName, initialAllVersions);

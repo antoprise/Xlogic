@@ -54,6 +54,7 @@ export interface WebLogicDeployerCommandRequest {
 	verbose?: boolean;
 	upload?: boolean;
 	nostage?: boolean;
+	useNonExclusiveLock?: boolean;
 	platform?: NodeJS.Platform;
 }
 
@@ -285,6 +286,9 @@ export function buildWebLogicDeployerCommand(
 	if (request.verbose !== false && request.action !== 'listapps') {
 		args.push('-verbose');
 	}
+	if (request.useNonExclusiveLock === true && request.action !== 'listapps') {
+		args.push('-usenonexclusivelock');
+	}
 
 	if (request.action === 'listapps') {
 		args.push('-listapps');
@@ -364,7 +368,7 @@ export interface DeploymentMatchResult {
 	existingEntries: WebLogicAppDeployment[];
 }
 
-function normalizeComparablePath(
+export function normalizeComparablePath(
 	rawPath: string,
 	domainHome: string | undefined,
 	platform: NodeJS.Platform = process.platform
@@ -543,6 +547,7 @@ export {
 	extractPreviouslyDeployedVersion,
 	extractWebLogicErrorSummary,
 	isAlreadyDeployedError,
+	isEditLockError,
 	isExistingDeploymentConflictError,
 	isServerAlreadyStoppingError,
 	isWebLogicAuthError,

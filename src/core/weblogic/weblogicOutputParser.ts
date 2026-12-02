@@ -75,6 +75,20 @@ export function isServerAlreadyStoppingError(output: string): boolean {
 }
 
 /**
+ * Detects WebLogic `[Deployer:149163]` edit lock contention errors.
+ */
+export function isEditLockError(output: string): boolean {
+	if (!output || output.trim().length === 0) {
+		return false;
+	}
+	return (
+		/\[Deployer:149163\]|\bdomain\s+edit\s+lock\s+is\s+owned\b|\bedit\s+lock\s+is\s+owned\b|\bexclusive\s+access\s+to\s+the\s+edit\s+lock\b/i.test(
+			output
+		)
+	);
+}
+
+/**
  * Identifies WebLogic deployment failures caused by a conflicting existing deployment
  * of the target application (version mismatch, staging-mode mismatch, source-path mismatch,
  * archived vs exploded mismatch, or stuck invalid state) where undeploying the matching
@@ -87,7 +101,7 @@ export function isExistingDeploymentConflictError(output: string): boolean {
 	}
 	if (
 		isWebLogicAuthError(output) ||
-		/\[Deployer:149163\]|\bedit\s+lock\b|\block\s+is\s+owned\b/i.test(output) ||
+		isEditLockError(output) ||
 		/\b(?:Connection\s+refused|Destination\s+unreachable|Unable\s+to\s+connect|ConnectException|UnknownHostException)\b/i.test(
 			output
 		) ||

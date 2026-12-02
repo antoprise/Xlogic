@@ -350,6 +350,56 @@ describe('weblogicRestClient', () => {
 		assert.deepEqual(redeployBodies[2], {});
 	});
 
+	it('polls HTTP 200 incomplete deployment jobs (rel=status) until terminal completed state', async () => {
+		let statusPolls = 0;
+		const adminUrl = await startMockServer((req, res) => {
+			if (
+				req.method === 'POST' &&
+				req.url === '/management/weblogic/latest/domainRuntime/deploymentManager/deploy'
+			) {
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end(
+					JSON.stringify({
+						completed: false,
+						state: 'STATE_RUNNING',
+						links: [
+							{
+								rel: 'status',
+								href: '/management/weblogic/latest/domainRuntime/deploymentManager/jobs/async-200',
+							},
+						],
+					})
+				);
+				return;
+			}
+			if (
+				req.method === 'GET' &&
+				req.url === '/management/weblogic/latest/domainRuntime/deploymentManager/jobs/async-200'
+			) {
+				statusPolls++;
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end(
+					statusPolls < 2
+						? JSON.stringify({ completed: false, progress: 'processing', state: 'STATE_RUNNING' })
+						: JSON.stringify({ completed: true, progress: 'success', state: 'STATE_COMPLETED' })
+				);
+				return;
+			}
+			res.writeHead(404).end();
+		});
+
+		const client = new WebLogicRestClient({
+			adminUrl,
+			username: 'weblogic',
+			password: 'pw',
+			pollIntervalMs: 10,
+			jobTimeoutMs: 2000,
+		});
+		const res = await client.deployApp('CFS', 'D:\\mywork\\exploded\\CFS', 'DefaultServer', true);
+		assert.equal(res.ok, true);
+		assert.equal(statusPolls, 2);
+	});
+
 	it('extracts nested o:errorDetails and wls:detail alongside top-level REST detail', async () => {
 		const url = await startMockServer((_req, res) => {
 			res.writeHead(500, { 'Content-Type': 'application/json' });

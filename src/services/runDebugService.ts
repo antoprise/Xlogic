@@ -27,6 +27,7 @@ import {
 	resolveWebRunTarget,
 	WebRunProfileCandidate,
 } from '../core/weblogic/webRunTargetResolver';
+import { shouldSkipRedundantExplodedDeploy } from '../core/weblogic/weblogicEditLockHelper';
 import {
 	matchesExistingExplodedDeployment,
 	parseVersionedAppReference,
@@ -433,7 +434,9 @@ export class RunDebugService {
 			queriedApps.length > 0
 				? queriedApps
 				: (this.weblogicService.getLiveDeployedApps(domain.id) ?? []);
+		const liveAppDetails = this.weblogicService.getLiveDeployedAppDetails(domain.id);
 		const configApps = readCurrentDomainApps(domain.configXmlPath);
+		const targetAppName = existingMeta?.appName ?? candidate.profile.enterpriseAppName ?? candidate.profile.name;
 		const explodedMatch = existingMeta
 			? matchesExistingExplodedDeployment({
 					appName: existingMeta.appName,
@@ -443,18 +446,23 @@ export class RunDebugService {
 					domainHome: domain.domainHome,
 				})
 			: undefined;
+		const hasExistingMetadata = existingMeta !== undefined && fs.existsSync(explodedDir);
+		const skipCheck = shouldSkipRedundantExplodedDeploy({
+			appName: targetAppName,
+			explodedDir,
+			configApps,
+			liveApps: knownApps,
+			liveAppDetails,
+			domainHome: domain.domainHome,
+			hasExistingMetadata,
+		});
 
 		const alreadyExplodedDeployed =
-			existingMeta !== undefined &&
-			existingMeta.domainId === domain.id &&
-			fs.existsSync(explodedDir) &&
-			explodedMatch?.matches === true &&
-			(this.liveWebSyncService.isSessionActive(explodedDir, domain.id) ||
-				knownApps.some(
-					(name) =>
-						parseVersionedAppReference(name).name.toLowerCase() ===
-						existingMeta.appName.toLowerCase()
-				));
+			hasExistingMetadata &&
+			(skipCheck.skip ||
+				(existingMeta.domainId === domain.id &&
+					explodedMatch?.matches === true &&
+					this.liveWebSyncService.isSessionActive(explodedDir, domain.id)));
 
 		if (!alreadyExplodedDeployed) {
 			if (existingMeta && explodedMatch?.hasAnyExisting && !explodedMatch.matches) {
@@ -465,6 +473,7 @@ export class RunDebugService {
 			}
 			return this.bootstrapExplodedDeployment(domain, candidate, options);
 		}
+		existingMeta.domainId = domain.id;
 
 		const fastStart = Date.now();
 		let totalCopiedWeb = 0;
@@ -519,6 +528,7 @@ export class RunDebugService {
 			}
 
 			let syncedClasses = 0;
+			let removedClasses = 0;
 			for (const mod of existingMeta.classModules) {
 				const proj = candidate.workspace.projects.find((p) => p.name === mod.projectName);
 				const srcDir = proj
@@ -529,6 +539,7 @@ export class RunDebugService {
 					pruneStale: true,
 				});
 				syncedClasses += clsRes.copiedFiles.length;
+				removedClasses += clsRes.removedFiles.length;
 			}
 			existingMeta.lastJavaSyncAt = Date.now();
 			logLine(
@@ -536,15 +547,23 @@ export class RunDebugService {
 				`[FastDev] Synced ${syncedClasses} compiled class/resource file(s) and ${totalCopiedWeb} web file(s).`
 			);
 
-			const redeployed = await this.weblogicService.deployExplodedToWebLogic({
-				domain,
-				explodedDir,
-				appName: existingMeta.appName,
-				forceCleanDeploy: false,
-				suppressSuccessNotification: true,
-			});
-			if (!redeployed) {
-				return false;
+			if (syncedClasses > 0 || removedClasses > 0 || changedDescriptors.length > 0) {
+				const redeployed = await this.weblogicService.deployExplodedToWebLogic({
+					domain,
+					explodedDir,
+					appName: existingMeta.appName,
+					forceCleanDeploy: false,
+					suppressSuccessNotification: true,
+				});
+				if (!redeployed) {
+					return false;
+				}
+			} else {
+				const elapsedMs = Date.now() - fastStart;
+				logLine(
+					this.outputChannel,
+					`[FastDev] Fast re-run ready in ${elapsedMs}ms (no compiled class changes; skipped WebLogic redeploy).`
+				);
 			}
 			this.liveClassSyncService.clearPendingRedeploy();
 		} else if (changedDescriptors.length > 0) {
