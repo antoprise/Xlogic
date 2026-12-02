@@ -62,7 +62,7 @@ export class FastDomainService {
 		}
 		const { sourceDomain, targetDomainDir, listenPort, adminPassword } = wizard;
 		assertValidWebLogicDomainPath(targetDomainDir);
-		const domainName = path.basename(targetDomainDir) || 'FastDomain';
+		const domainName = path.basename(targetDomainDir) || 'XlogicDomain';
 		const script = buildFastDomainWlstScript({
 			domainName,
 			targetDomainDir,
@@ -78,14 +78,14 @@ export class FastDomainService {
 		});
 
 		this.outputChannel.show(true);
-		logLine(this.outputChannel, `=== Create Fast Basic Domain: ${domainName} ===`);
+		logLine(this.outputChannel, `=== Create Xlogic Domain: ${domainName} ===`);
 		logLine(this.outputChannel, `WLST: ${wlst.executablePath}`);
 		logLine(this.outputChannel, `Target: ${targetDomainDir} (port ${listenPort})`);
 		logLine(
 			this.outputChannel,
 			sourceDomain
 				? `Source DataSources (read-only): ${sourceDomain.domainHome}`
-				: 'Source DataSources: None (empty Basic Domain)'
+				: 'Source DataSources: None (empty Xlogic Domain)'
 		);
 
 		const result = await this.executeWlstProvisioning(
@@ -96,13 +96,13 @@ export class FastDomainService {
 		);
 
 		if (result.cancelled) {
-			logLine(this.outputChannel, '[WARN] [FastDomain] Provisioning cancelled by user.');
-			vscode.window.showWarningMessage('Fast Basic Domain creation was cancelled.');
+			logLine(this.outputChannel, '[WARN] [XlogicDomain] Provisioning cancelled by user.');
+			vscode.window.showWarningMessage('Xlogic Domain creation was cancelled.');
 			return;
 		}
 		if (!result.ok || !fs.existsSync(path.join(targetDomainDir, 'config', 'config.xml'))) {
-			const msg = `Failed to create Fast Basic Domain (exit ${result.exitCode ?? 'null'}). Check Output for details.`;
-			logLine(this.outputChannel, `[ERROR] [FastDomain] ${msg}`);
+			const msg = `Failed to create Xlogic Domain (exit ${result.exitCode ?? 'null'}). Check Output for details.`;
+			logLine(this.outputChannel, `[ERROR] [XlogicDomain] ${msg}`);
 			const action = await vscode.window.showErrorMessage(msg, 'Show Output');
 			if (action === 'Show Output') {
 				this.outputChannel.show(true);
@@ -120,7 +120,7 @@ export class FastDomainService {
 		const dsCount = createdProfile?.dataSources.length ?? 0;
 
 		const action = await vscode.window.showInformationMessage(
-			`Fast Basic Domain "${domainName}" created (port ${listenPort}, ${dsCount} DataSource(s)).`,
+			`Xlogic Domain "${domainName}" created (port ${listenPort}, ${dsCount} DataSource(s)).`,
 			'Switch Active Domain',
 			'Start Server'
 		);
@@ -160,7 +160,7 @@ export class FastDomainService {
 			return vscode.window.withProgress(
 				{
 					location: vscode.ProgressLocation.Notification,
-					title: `Xlogic: Creating Fast Basic Domain "${domainName}"...`,
+					title: `Xlogic: Creating Xlogic Domain "${domainName}"...`,
 					cancellable: true,
 				},
 				(progress, token) =>

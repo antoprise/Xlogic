@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { JDeveloperProject, JDeveloperWorkspace } from '../models/jdeveloperModel';
 import { OracleLibraryResolver } from '../libraries/oracleLibraryResolver';
+import { normalizeJdevUrlPath } from '../xml/jdevXmlHelper';
 import {
 	collectImportedJavaPackages,
 	resolveSmartSourceExclusions,
@@ -339,7 +340,11 @@ export function generateProjectAdapterPlan(
 	for (const lib of project.libraries) {
 		if (lib.kind === 'internal') {
 			for (const cp of lib.classPaths) {
-				const resolvedCp = path.resolve(project.rootDir, cp);
+				const cleanCp = normalizeJdevUrlPath(cp);
+				if (!cleanCp) {
+					continue;
+				}
+				const resolvedCp = path.resolve(project.rootDir, cleanCp);
 				const isNestedSource = knownSourceRoots.some((srcRoot) =>
 					isNestedUnderDirectory(resolvedCp, srcRoot)
 				);

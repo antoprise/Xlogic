@@ -50,13 +50,13 @@ async function promptSourceDomain(
 		}
 	);
 	items.push({
-		label: '$(circle-slash) None — Empty Basic Domain',
+		label: '$(circle-slash) None — Empty Xlogic Domain',
 		description: 'No DataSources cloned',
-		detail: 'Creates a standalone Basic WebLogic Domain with DefaultServer',
+		detail: 'Creates a standalone lightweight Xlogic Domain with DefaultServer',
 	});
 
 	const picked = await vscode.window.showQuickPick(items, {
-		title: 'Create Fast Basic Domain (1/4) — Source DataSources',
+		title: 'Create Xlogic Domain (1/4) — Source DataSources',
 		placeHolder: 'Select an existing WebLogic domain to clone DataSources from (read-only)',
 		ignoreFocusOut: true,
 	});
@@ -68,8 +68,8 @@ async function promptTargetDomainDir(
 ): Promise<string | undefined> {
 	const defaultDir = getDefaultFastDomainDir();
 	const raw = await vscode.window.showInputBox({
-		title: 'Create Fast Basic Domain (2/4) — Target Folder',
-		prompt: 'Enter target directory (no dots or spaces, e.g., xlogic_domains\\FastDomain)',
+		title: 'Create Xlogic Domain (2/4) — Target Folder',
+		prompt: 'Enter target directory (no dots or spaces, e.g., xlogic_domains\\XlogicDomain)',
 		value: defaultDir,
 		ignoreFocusOut: true,
 		validateInput: (val) => {
@@ -103,7 +103,7 @@ async function promptTargetDomainDir(
 
 async function promptListenPort(): Promise<number | undefined> {
 	const raw = await vscode.window.showInputBox({
-		title: 'Create Fast Basic Domain (3/4) — Listen Port',
+		title: 'Create Xlogic Domain (3/4) — Listen Port',
 		prompt: 'HTTP Listen Port for DefaultServer (stop DefaultDomain if sharing 7101)',
 		value: '7101',
 		ignoreFocusOut: true,
@@ -120,7 +120,7 @@ async function promptListenPort(): Promise<number | undefined> {
 
 async function promptAdminPassword(): Promise<string | undefined> {
 	return vscode.window.showInputBox({
-		title: 'Create Fast Basic Domain (4/4) — Admin Password (weblogic)',
+		title: 'Create Xlogic Domain (4/4) — Admin Password (weblogic)',
 		prompt: 'Password for "weblogic" admin user (min 8 chars, include 1 digit or special char)',
 		placeHolder: 'password',
 		password: true,

@@ -648,6 +648,9 @@ export class RunDebugService {
 			);
 
 			if (eligibility.eligible) {
+				for (const warn of eligibility.warnings ?? []) {
+					logLine(this.outputChannel, `[WARN] [FastDev] ${warn}`);
+				}
 				this.liveWebSyncService.stopSession();
 				this.liveClassSyncService.stopSession();
 

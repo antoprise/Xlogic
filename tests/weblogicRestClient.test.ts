@@ -227,15 +227,16 @@ describe('weblogicRestClient', () => {
 		assert.equal(suspRes.fallbackToCli, false);
 	});
 
-	it('polls HTTP 202 deployment jobs until completed and handles job failures', async () => {
+	it('polls HTTP 202 deployment jobs until completed and sends exact WLS 12.2.1.4 deploy/redeploy signatures', async () => {
 		let pollCount = 0;
-		let lastBody = '';
+		const deployBodies: Array<Record<string, unknown>> = [];
+		const redeployBodies: Array<Record<string, unknown>> = [];
 		const adminUrl = await startMockServer((req, res, body) => {
 			if (
 				req.method === 'POST' &&
 				req.url === '/management/weblogic/latest/domainRuntime/deploymentManager/deploy'
 			) {
-				lastBody = body;
+				deployBodies.push(JSON.parse(body) as Record<string, unknown>);
 				res.writeHead(202, {
 					'Content-Type': 'application/json',
 					Location: '/management/weblogic/latest/domainRuntime/deploymentManager/jobs/job-1',
@@ -249,7 +250,7 @@ describe('weblogicRestClient', () => {
 			) {
 				pollCount++;
 				res.writeHead(200, { 'Content-Type': 'application/json' });
-				if (pollCount < 2) {
+				if (pollCount % 2 === 1) {
 					res.end(JSON.stringify({ completed: false, state: 'STATE_RUNNING' }));
 				} else {
 					res.end(JSON.stringify({ completed: true, progress: 'success', state: 'STATE_COMPLETED' }));
@@ -261,12 +262,28 @@ describe('weblogicRestClient', () => {
 				req.url ===
 					'/management/weblogic/latest/domainRuntime/deploymentManager/appDeploymentRuntimes/CFS/redeploy'
 			) {
+				redeployBodies.push(JSON.parse(body) as Record<string, unknown>);
 				res.writeHead(202, { 'Content-Type': 'application/json' });
 				res.end(
 					JSON.stringify({
 						links: [{ rel: 'self', href: '/management/weblogic/latest/jobs/fail-1' }],
 					})
 				);
+				return;
+			}
+			if (
+				req.method === 'POST' &&
+				req.url ===
+					'/management/weblogic/latest/domainRuntime/deploymentManager/appDeploymentRuntimes/RETRYAPP/redeploy'
+			) {
+				redeployBodies.push(JSON.parse(body) as Record<string, unknown>);
+				if (redeployBodies.length === 2) {
+					res.writeHead(400, { 'Content-Type': 'application/json' });
+					res.end(JSON.stringify({ detail: 'Parameter mismatch' }));
+					return;
+				}
+				res.writeHead(200, { 'Content-Type': 'application/json' });
+				res.end('{}');
 				return;
 			}
 			if (req.method === 'GET' && req.url === '/management/weblogic/latest/jobs/fail-1') {
@@ -295,17 +312,62 @@ describe('weblogicRestClient', () => {
 		const deployOk = await client.deployApp('CFS', 'D:\\mywork\\exploded\\CFS', 'DefaultServer', true);
 		assert.equal(deployOk.ok, true);
 		assert.equal(pollCount, 2);
-		assert.deepEqual(JSON.parse(lastBody), {
+		assert.deepEqual(deployBodies[0], {
 			name: 'CFS',
-			sourcePath: 'D:\\mywork\\exploded\\CFS',
+			applicationPath: 'D:\\mywork\\exploded\\CFS',
 			targets: ['DefaultServer'],
+			plan: null,
 			deploymentOptions: { stageMode: 'nostage' },
+		});
+
+		const deployStageOk = await client.deployApp('CFS', 'D:\\mywork\\CFS.ear', 'DefaultServer', false);
+		assert.equal(deployStageOk.ok, true);
+		assert.deepEqual(deployBodies[1], {
+			name: 'CFS',
+			applicationPath: 'D:\\mywork\\CFS.ear',
+			targets: ['DefaultServer'],
+			plan: null,
+			deploymentOptions: {},
 		});
 
 		const redeployFail = await client.redeployApp('CFS', 'DefaultServer');
 		assert.equal(redeployFail.ok, false);
 		assert.equal(redeployFail.fallbackToCli, false);
 		assert.ok(redeployFail.message?.includes('149080'));
+		assert.deepEqual(redeployBodies[0], {
+			targets: ['DefaultServer'],
+			plan: null,
+			deploymentOptions: {},
+		});
+
+		const redeployRetryOk = await client.redeployApp('RETRYAPP', 'DefaultServer');
+		assert.equal(redeployRetryOk.ok, true);
+		assert.deepEqual(redeployBodies[1], {
+			targets: ['DefaultServer'],
+			plan: null,
+			deploymentOptions: {},
+		});
+		assert.deepEqual(redeployBodies[2], {});
+	});
+
+	it('extracts nested o:errorDetails and wls:detail alongside top-level REST detail', async () => {
+		const url = await startMockServer((_req, res) => {
+			res.writeHead(500, { 'Content-Type': 'application/json' });
+			res.end(
+				JSON.stringify({
+					detail: 'java.lang.RuntimeException:',
+					'o:errorDetails': [
+						{ 'wls:detail': 'Deployment plan file not readable' },
+					],
+				})
+			);
+		});
+		const client = new WebLogicRestClient({ adminUrl: url, username: 'weblogic', password: 'pw' });
+		const res = await client.deployApp('RPS', 'D:\\mywork\\exploded\\RPS', 'DefaultServer', true);
+		assert.equal(res.ok, false);
+		assert.equal(res.fallbackToCli, false);
+		assert.ok(res.message?.includes('java.lang.RuntimeException:'));
+		assert.ok(res.message?.includes('Deployment plan file not readable'));
 	});
 
 	it('classifies HTTP 401 as auth error without CLI fallback and 404/415 as CLI fallback', async () => {

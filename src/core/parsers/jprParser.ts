@@ -19,6 +19,7 @@ import {
 	getValue,
 	isRecord,
 	JdevHashNode,
+	normalizeJdevUrlPath,
 	parseDeploymentProfiles,
 	parseJdevXml,
 } from '../xml/jdevXmlHelper';
@@ -71,7 +72,9 @@ function parseLibraries(
 		const deployedByDefaultRaw = getValue(defHash, 'deployedByDefault');
 		const deployedByDefault =
 			deployedByDefaultRaw === undefined ? undefined : deployedByDefaultRaw === 'true';
-		const rawClassPaths = getUrlPaths(getList(defHash, 'classPath'));
+		const rawClassPaths = getUrlPaths(getList(defHash, 'classPath'))
+			.map(normalizeJdevUrlPath)
+			.filter((cp) => cp.length > 0);
 		const existingDef = internalDefs.get(id);
 		if (existingDef) {
 			appendUniqueStrings(existingDef.classPaths, rawClassPaths);

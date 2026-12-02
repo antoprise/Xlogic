@@ -311,8 +311,8 @@ function buildDisplayLabel(
 		};
 	}
 
-	const fastSuffix = isFastBasicDomain ? ' · Fast' : '';
-	const versionTag = domainVersion ? ` (${domainVersion}${fastSuffix})` : isFastBasicDomain ? ' (Fast)' : '';
+	const xlogicSuffix = isFastBasicDomain ? ' · Xlogic' : '';
+	const versionTag = domainVersion ? ` (${domainVersion}${xlogicSuffix})` : isFastBasicDomain ? ' (Xlogic)' : '';
 	return {
 		displayName: `${domainName}${versionTag}`,
 		isPrimaryJdev12c: false,

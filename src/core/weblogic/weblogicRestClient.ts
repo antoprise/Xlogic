@@ -71,15 +71,24 @@ function readStr(obj: Record<string, unknown> | undefined, ...keys: string[]): s
 
 function extractRestErrorMessage(data: unknown, rawText?: string, statusCode?: number): string {
 	const rec = asRecord(data);
-	const direct = readStr(rec, 'detail', 'message', 'error', 'title');
-	if (direct) { return direct; }
+	const keys = ['wls:detail', 'detail', 'message', 'error', 'title'];
+	const direct = readStr(rec, ...keys);
+	const nested: string[] = [];
+	const push = (v: string | undefined): void => {
+		if (v && !nested.includes(v) && (!direct || !direct.includes(v))) { nested.push(v); }
+	};
+	push(readStr(asRecord(rec?.error), ...keys));
 	if (rec && Array.isArray(rec['o:errorDetails'])) {
 		for (const item of rec['o:errorDetails']) {
-			const msg = readStr(asRecord(item), 'detail', 'message', 'title');
-			if (msg) { return msg; }
+			const itemRec = asRecord(item);
+			push(readStr(itemRec, ...keys));
+			push(readStr(asRecord(itemRec?.['o:errorDetails']), ...keys));
 		}
 	}
-	if (rawText && rawText.trim().length > 0) {
+	if (direct && nested.length > 0) { return `${direct} (${nested.join('; ')})`; }
+	if (direct) { return direct; }
+	if (nested.length > 0) { return nested.join('; '); }
+	if (rawText?.trim()) {
 		const line = rawText.trim().split(/\r?\n/)[0];
 		return line.length > 220 ? `${line.slice(0, 217)}...` : line;
 	}
@@ -177,18 +186,12 @@ export class WebLogicRestClient {
 
 		let res = await this.requestJson('POST', endpoint, payload);
 		let evaluated = this.evaluateShutdownResponse(res);
-		if (evaluated) {
-			return evaluated;
-		}
-
+		if (evaluated) { return evaluated; }
 		if (!force && res.statusCode === 400) {
 			res = await this.requestJson('POST', endpoint, {});
 			evaluated = this.evaluateShutdownResponse(res);
-			if (evaluated) {
-				return evaluated;
-			}
+			if (evaluated) { return evaluated; }
 		}
-
 		return classifyHttpError<void>(res);
 	}
 
@@ -196,9 +199,7 @@ export class WebLogicRestClient {
 		if (res.requestSent && (res.networkErrorCode === 'ECONNRESET' || /socket\s+hang\s+up|ECONNRESET/i.test(res.errorMessage ?? ''))) {
 			return { ok: true, isAuthError: false, fallbackToCli: false, message: 'Shutdown accepted (server closed connection).' };
 		}
-		if (res.ok) {
-			return { ok: true, statusCode: res.statusCode, isAuthError: false, fallbackToCli: false };
-		}
+		if (res.ok) { return { ok: true, statusCode: res.statusCode, isAuthError: false, fallbackToCli: false }; }
 		const errMsg = extractRestErrorMessage(res.data, res.rawText, res.statusCode);
 		const combinedText = `${errMsg}\n${res.rawText ?? ''}`;
 		if (isServerAlreadyStoppingError(combinedText) || /\b(?:SUSPENDING|FORCE_SUSPENDING|SHUTTING_DOWN)\b/i.test(combinedText)) {
@@ -207,13 +208,19 @@ export class WebLogicRestClient {
 		return undefined;
 	}
 
-	async deployApp(name: string, sourcePath: string, targetServer: string, nostage: boolean): Promise<WebLogicRestResult<void>> {
-		const body: Record<string, unknown> = { name, sourcePath, targets: [targetServer], ...(nostage ? { deploymentOptions: { stageMode: 'nostage' } } : {}) };
+	async deployApp(name: string, applicationPath: string, targetServer: string, nostage: boolean): Promise<WebLogicRestResult<void>> {
+		const deploymentOptions: Record<string, string> = nostage ? { stageMode: 'nostage' } : {};
+		const body: Record<string, unknown> = { name, applicationPath, targets: [targetServer], plan: null, deploymentOptions };
 		return this.handleAsyncResult(await this.requestJson('POST', '/management/weblogic/latest/domainRuntime/deploymentManager/deploy', body));
 	}
 
 	async redeployApp(name: string, targetServer: string): Promise<WebLogicRestResult<void>> {
-		return this.handleAsyncResult(await this.requestJson('POST', `/management/weblogic/latest/domainRuntime/deploymentManager/appDeploymentRuntimes/${encodeURIComponent(name)}/redeploy`, { targets: [targetServer] }));
+		const endpoint = `/management/weblogic/latest/domainRuntime/deploymentManager/appDeploymentRuntimes/${encodeURIComponent(name)}/redeploy`;
+		let res = await this.requestJson('POST', endpoint, { targets: [targetServer], plan: null, deploymentOptions: {} });
+		if (!res.ok && res.statusCode === 400) {
+			res = await this.requestJson('POST', endpoint, {});
+		}
+		return this.handleAsyncResult(res);
 	}
 
 	async undeployApp(name: string, appVersion?: string): Promise<WebLogicRestResult<void>> {
@@ -266,30 +273,23 @@ export class WebLogicRestClient {
 				'X-Requested-By': 'vscode-jdeveloper',
 				...(payload !== undefined ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload, 'utf8')) } : {}),
 			};
-			const transport = isHttps ? https : http;
-			const req = transport.request(
-				{
-					protocol: url.protocol,
-					hostname: url.hostname,
-					port: url.port ? Number(url.port) : isHttps ? 443 : 80,
-					path: `${url.pathname}${url.search}`,
-					method,
-					headers,
-					timeout: this.requestTimeoutMs,
-					...(isHttps ? { rejectUnauthorized: this.rejectUnauthorized } : {}),
-				},
-				(res) => {
-					const chunks: Buffer[] = [];
-					res.on('data', (chunk: Buffer) => chunks.push(chunk));
-					res.on('end', () => {
-						const rawText = Buffer.concat(chunks).toString('utf8');
-						let data: unknown;
-						if (rawText.trim()) { try { data = JSON.parse(rawText); } catch { data = undefined; } }
-						const code = res.statusCode ?? 0;
-						finish({ ok: code >= 200 && code < 300, statusCode: code, headers: res.headers, data, rawText, requestSent });
-					});
-				}
-			);
+			const reqOpts: https.RequestOptions = {
+				protocol: url.protocol, hostname: url.hostname, method, headers,
+				port: url.port ? Number(url.port) : isHttps ? 443 : 80,
+				path: `${url.pathname}${url.search}`, timeout: this.requestTimeoutMs,
+				...(isHttps ? { rejectUnauthorized: this.rejectUnauthorized } : {}),
+			};
+			const req = (isHttps ? https : http).request(reqOpts, (res) => {
+				const chunks: Buffer[] = [];
+				res.on('data', (chunk: Buffer) => chunks.push(chunk));
+				res.on('end', () => {
+					const rawText = Buffer.concat(chunks).toString('utf8');
+					let data: unknown;
+					if (rawText.trim()) { try { data = JSON.parse(rawText); } catch { data = undefined; } }
+					const code = res.statusCode ?? 0;
+					finish({ ok: code >= 200 && code < 300, statusCode: code, headers: res.headers, data, rawText, requestSent });
+				});
+			});
 			req.on('timeout', () => req.destroy(new Error(`Request timed out after ${this.requestTimeoutMs}ms`)));
 			req.on('error', (err: NodeJS.ErrnoException) => finish({ ok: false, headers: {}, networkErrorCode: err.code, requestSent, errorMessage: err.message }));
 			if (payload !== undefined) { req.write(payload); }

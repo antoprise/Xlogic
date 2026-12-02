@@ -4,6 +4,8 @@ import {
 	JDeveloperDeploymentProfileDependency,
 } from '../models/jdeveloperModel';
 
+export { normalizeJdevUrlPath } from './jdevUrlHelper';
+
 export interface JdevNamedNode {
 	'@_n'?: string;
 }

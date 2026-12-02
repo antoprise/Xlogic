@@ -25,12 +25,12 @@ const VALID_WLS_SEGMENT_RE = /^[A-Za-z0-9_-]+$/;
 const HAS_ALNUM_RE = /[A-Za-z0-9]/;
 
 /**
- * Returns the default Xlogic Fast Basic Domain directory (`~/xlogic_domains/<domainName>`),
+ * Returns the default Xlogic Domain directory (`~/xlogic_domains/<domainName>`),
  * avoiding dots/spaces that trigger WebLogic `CFGFWK-60326`.
  */
 export function getDefaultFastDomainDir(
 	homeDir: string = os.homedir(),
-	domainName = 'FastDomain'
+	domainName = 'XlogicDomain'
 ): string {
 	return path.join(homeDir, DEFAULT_FAST_DOMAINS_DIR_NAME, domainName);
 }
@@ -251,7 +251,7 @@ export function buildWlstRunCommand(request: WlstCommandRequest): WlstCommandSpe
 	if (platform === 'win32') {
 		const comSpec = request.comSpec ?? env.ComSpec ?? process.env.ComSpec ?? 'cmd.exe';
 		return {
-			label: 'WLST Offline Fast Domain Setup',
+			label: 'WLST Offline Xlogic Domain Setup',
 			executablePath: comSpec,
 			args: ['/d', '/c', 'call', wlstPath, scriptPath],
 			cwd,
@@ -260,7 +260,7 @@ export function buildWlstRunCommand(request: WlstCommandRequest): WlstCommandSpe
 	}
 
 	return {
-		label: 'WLST Offline Fast Domain Setup',
+		label: 'WLST Offline Xlogic Domain Setup',
 		executablePath: wlstPath,
 		args: [scriptPath],
 		cwd,

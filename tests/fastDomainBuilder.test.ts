@@ -83,9 +83,9 @@ describe('fastDomainBuilder', () => {
 	});
 
 	it('uses dot-free xlogic_domains default path and rejects dots, spaces, or invalid segments (Error 60326)', () => {
-		const defaultWin = getDefaultFastDomainDir('C:\\Users\\admin', 'FastDomain');
+		const defaultWin = getDefaultFastDomainDir('C:\\Users\\admin');
 		assert.equal(DEFAULT_FAST_DOMAINS_DIR_NAME, 'xlogic_domains');
-		assert.ok(defaultWin.endsWith(path.join('xlogic_domains', 'FastDomain')));
+		assert.ok(defaultWin.endsWith(path.join('xlogic_domains', 'XlogicDomain')));
 		assert.equal(defaultWin.includes('.xlogic'), false);
 
 		assert.equal(
@@ -383,11 +383,11 @@ describe('fastDomainBuilder', () => {
 		assert.equal(discovered.length, 1);
 		assert.equal(discovered[0].isFastBasicDomain, true);
 		assert.equal(discovered[0].source, 'xlogic-fast');
-		assert.ok(discovered[0].displayName.includes('Fast'));
+		assert.ok(discovered[0].displayName.includes('Xlogic'));
 
 		// Even when selected as 'configured', marker preserves isFastBasicDomain=true
 		const asConfigured = inspectWebLogicDomain(fastDomDir, 'configured', undefined, 'win32');
 		assert.equal(asConfigured?.isFastBasicDomain, true);
-		assert.ok(asConfigured?.displayName.includes('Fast'));
+		assert.ok(asConfigured?.displayName.includes('Xlogic'));
 	});
 });

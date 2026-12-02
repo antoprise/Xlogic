@@ -8,6 +8,8 @@ import {
 	JDeveloperProject,
 	JDeveloperWorkspace,
 } from '../src/core/models/jdeveloperModel';
+import { parseJprContent } from '../src/core/parsers/jprParser';
+import { normalizeJdevUrlPath } from '../src/core/xml/jdevXmlHelper';
 import {
 	isIgnoredClassOutputEntry,
 	isJdtOutputFreshForWorkspace,
@@ -641,5 +643,226 @@ describe('directExplodedAssembler', () => {
 		});
 		assert.equal(asyncSecond.copiedJars, 0);
 		assert.equal(asyncSecond.skippedJars, 1);
+	});
+
+	it('normalizes jar:file:/.../! and trailing ! library URLs so direct exploded assembly succeeds and diffs incrementally', () => {
+		assert.equal(
+			normalizeJdevUrlPath('jar:file:/D:/Oracle/jaxrpc-api.jar!/'),
+			'D:/Oracle/jaxrpc-api.jar'
+		);
+		assert.equal(
+			normalizeJdevUrlPath('file:/C:/Oracle/Middleware/jaxrpc-api.jar!/'),
+			'C:/Oracle/Middleware/jaxrpc-api.jar'
+		);
+		assert.equal(
+			normalizeJdevUrlPath('../lib/jaxrpc-api.jar!'),
+			'../lib/jaxrpc-api.jar'
+		);
+		assert.equal(
+			normalizeJdevUrlPath('jar:file:///opt/my%20libs/jaxrpc-api.jar!/META-INF/MANIFEST.MF'),
+			'/opt/my libs/jaxrpc-api.jar'
+		);
+		assert.equal(
+			normalizeJdevUrlPath('C:/folder!name/custom.jar'),
+			'C:/folder!name/custom.jar'
+		);
+
+		const root = createTempDir('jdev-jar-bang-');
+		const wsRoot = path.join(root, 'RPS');
+		const modelDir = path.join(wsRoot, 'Model');
+		const extJarDir = path.join(wsRoot, 'ext libs');
+		const jaxrpcJar = path.join(extJarDir, 'jaxrpc-api.jar');
+		fs.mkdirSync(extJarDir, { recursive: true });
+		fs.mkdirSync(path.join(modelDir, 'src', 'app'), { recursive: true });
+		fs.mkdirSync(path.join(modelDir, '.jdev-vscode', 'bin', 'app'), { recursive: true });
+		fs.writeFileSync(jaxrpcJar, 'jaxrpc-bytecode-v1');
+		fs.writeFileSync(path.join(modelDir, 'src', 'app', 'ModelBean.java'), 'package app; public class ModelBean {}');
+		fs.writeFileSync(path.join(modelDir, '.jdev-vscode', 'bin', 'app', 'ModelBean.class'), 'class-bytes');
+
+		const jarFileUrl = `jar:file:/${jaxrpcJar.replace(/\\/g, '/').replace(/ /g, '%20')}!/`;
+		const modelJprPath = path.join(modelDir, 'Model.jpr');
+		const jprXml = `<?xml version='1.0' encoding='UTF-8'?>
+<jpr:project xmlns:jpr="http://xmlns.oracle.com/ide/project">
+  <hash n="oracle.jdevimpl.config.JProjectLibraries">
+    <hash n="internalDefinitions">
+      <list n="libraryDefinitions">
+        <hash>
+          <list n="classPath">
+            <url path="${jarFileUrl}"/>
+          </list>
+          <value n="deployedByDefault" v="true"/>
+          <value n="id" v="JaxRpcLib"/>
+        </hash>
+      </list>
+    </hash>
+    <list n="libraryReferences">
+      <hash>
+        <value n="id" v="JaxRpcLib"/>
+        <value n="isJDK" v="false"/>
+      </hash>
+    </list>
+  </hash>
+</jpr:project>`;
+
+		const modelProj = parseJprContent(jprXml, modelJprPath);
+		assert.deepEqual(modelProj.libraries[0].classPaths, [jaxrpcJar.replace(/\\/g, '/')]);
+		assert.equal(modelProj.warnings.some((w) => w.includes('classpath not found')), false);
+
+		const ejbProfile: JDeveloperDeploymentProfile = {
+			name: 'ModelEjb',
+			scope: 'project',
+			ownerProject: 'Model',
+			profileType: 'ejb',
+			profileClass: 'oracle.jdeveloper.deploy.ejb.EjbProfile',
+			archivePath: 'deploy/ModelEjb.jar',
+		};
+		modelProj.deploymentProfiles.push(ejbProfile);
+
+		const earProfile: JDeveloperDeploymentProfile = {
+			name: 'RPS',
+			scope: 'application',
+			profileType: 'ear',
+			profileClass: 'oracle.jdeveloper.deploy.ear.EarProfile',
+			archivePath: 'deploy/RPS.ear',
+			enterpriseAppName: 'RPS',
+			dependencies: [{ ownerProjectPath: 'Model/Model.jpr', profileName: 'ModelEjb' }],
+		};
+
+		const workspace: JDeveloperWorkspace = {
+			name: 'RPS',
+			filePath: path.join(wsRoot, 'RPS.jws'),
+			rootDir: wsRoot,
+			applicationSrcPaths: [],
+			projects: [modelProj],
+			deploymentProfiles: [earProfile],
+			warnings: [],
+		};
+
+		const eligibility = checkDirectAssemblyEligibility(workspace, earProfile, undefined, true);
+		assert.equal(eligibility.eligible, true, eligibility.reason);
+
+		const explodedDir = path.join(wsRoot, '.jdev-vscode', 'exploded', 'RPS');
+		const run1 = assembleDirectExplodedDeployment({
+			explodedDir,
+			workspace,
+			profile: earProfile,
+			preferJdtClasses: true,
+		});
+		assert.equal(run1.copiedJars, 1);
+		assert.equal(fs.existsSync(path.join(explodedDir, 'lib', 'jaxrpc-api.jar')), true);
+
+		const run2 = assembleDirectExplodedDeployment({
+			explodedDir,
+			workspace,
+			profile: earProfile,
+			preferJdtClasses: true,
+		});
+		assert.equal(run2.copiedJars, 0);
+		assert.equal(run2.skippedJars, 1);
+	});
+
+	it('skips dead legacy missing library JARs with warning instead of aborting direct exploded assembly', async () => {
+		const root = createTempDir('jdev-dead-jar-');
+		const wsRoot = path.join(root, 'RPS');
+		const modelDir = path.join(wsRoot, 'Model');
+		const validJar = path.join(wsRoot, 'libs', 'jcommon-0.9.5.jar');
+		fs.mkdirSync(path.dirname(validJar), { recursive: true });
+		fs.mkdirSync(path.join(modelDir, 'src', 'app'), { recursive: true });
+		fs.mkdirSync(path.join(modelDir, '.jdev-vscode', 'bin', 'app'), { recursive: true });
+		fs.writeFileSync(validJar, 'jcommon-jar-bytes');
+		fs.writeFileSync(path.join(modelDir, 'src', 'app', 'ModelBean.java'), 'package app; public class ModelBean {}');
+		fs.writeFileSync(path.join(modelDir, '.jdev-vscode', 'bin', 'app', 'ModelBean.class'), 'class-bytes');
+
+		const deadLegacyUrl = 'jar:file:/C:/jdev10134/webservices/lib/jaxrpc-api.jar!/';
+		const validJarUrl = `jar:file:/${validJar.replace(/\\/g, '/')}!/`;
+		const modelJprPath = path.join(modelDir, 'Model.jpr');
+		const jprXml = `<?xml version='1.0' encoding='UTF-8'?>
+<jpr:project xmlns:jpr="http://xmlns.oracle.com/ide/project">
+  <hash n="oracle.jdevimpl.config.JProjectLibraries">
+    <hash n="internalDefinitions">
+      <list n="libraryDefinitions">
+        <hash>
+          <list n="classPath">
+            <url path="${deadLegacyUrl}"/>
+          </list>
+          <value n="deployedByDefault" v="true"/>
+          <value n="id" v="Jaxrpc-api.jar"/>
+        </hash>
+        <hash>
+          <list n="classPath">
+            <url path="${validJarUrl}"/>
+          </list>
+          <value n="deployedByDefault" v="true"/>
+          <value n="id" v="Jcommon.jar"/>
+        </hash>
+      </list>
+    </hash>
+    <list n="libraryReferences">
+      <hash><value n="id" v="Jaxrpc-api.jar"/><value n="isJDK" v="false"/></hash>
+      <hash><value n="id" v="Jcommon.jar"/><value n="isJDK" v="false"/></hash>
+    </list>
+  </hash>
+</jpr:project>`;
+
+		const modelProj = parseJprContent(jprXml, modelJprPath);
+		const ejbProfile: JDeveloperDeploymentProfile = {
+			name: 'RPSJar',
+			scope: 'project',
+			ownerProject: 'Model',
+			profileType: 'ejb',
+			profileClass: 'oracle.jdeveloper.deploy.ejb.EjbProfile',
+			archivePath: 'deploy/RPSJar.jar',
+		};
+		modelProj.deploymentProfiles.push(ejbProfile);
+
+		const earProfile: JDeveloperDeploymentProfile = {
+			name: 'RPS',
+			scope: 'application',
+			profileType: 'ear',
+			profileClass: 'oracle.jdeveloper.deploy.ear.EarProfile',
+			archivePath: 'deploy/RPS.ear',
+			enterpriseAppName: 'RPS',
+			dependencies: [{ ownerProjectPath: 'Model/Model.jpr', profileName: 'RPSJar' }],
+		};
+
+		const workspace: JDeveloperWorkspace = {
+			name: 'RPS',
+			filePath: path.join(wsRoot, 'RPS.jws'),
+			rootDir: wsRoot,
+			applicationSrcPaths: [],
+			projects: [modelProj],
+			deploymentProfiles: [earProfile],
+			warnings: [],
+		};
+
+		const eligibility = checkDirectAssemblyEligibility(workspace, earProfile, undefined, true);
+		assert.equal(eligibility.eligible, true, eligibility.reason);
+		assert.ok(eligibility.warnings?.some((w) => w.includes('jaxrpc-api.jar')));
+
+		const syncResult = assembleDirectExplodedDeployment({
+			explodedDir: path.join(wsRoot, '.jdev-vscode', 'exploded', 'RPS_SYNC'),
+			workspace,
+			profile: earProfile,
+			preferJdtClasses: true,
+		});
+		assert.equal(syncResult.copiedJars, 1);
+		assert.ok(syncResult.missingJars.some((m) => m.endsWith('jaxrpc-api.jar')));
+		assert.equal(
+			fs.existsSync(path.join(wsRoot, '.jdev-vscode', 'exploded', 'RPS_SYNC', 'lib', 'jcommon-0.9.5.jar')),
+			true
+		);
+
+		const asyncResult = await assembleDirectExplodedDeploymentAsync({
+			explodedDir: path.join(wsRoot, '.jdev-vscode', 'exploded', 'RPS_ASYNC'),
+			workspace,
+			profile: earProfile,
+			preferJdtClasses: true,
+		});
+		assert.equal(asyncResult.copiedJars, 1);
+		assert.ok(asyncResult.missingJars.some((m) => m.endsWith('jaxrpc-api.jar')));
+		assert.equal(
+			fs.existsSync(path.join(wsRoot, '.jdev-vscode', 'exploded', 'RPS_ASYNC', 'lib', 'jcommon-0.9.5.jar')),
+			true
+		);
 	});
 });

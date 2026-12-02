@@ -70,7 +70,7 @@
       },
       {
         "view": "jdeveloper.servers",
-        "contents": "No WebLogic servers discovered.\nCheck your Oracle Home / Domain configuration or run diagnostics.\n[Run Environment Doctor](command:jdeveloper.runEnvironmentDoctor)\n[Configure Oracle Home](command:workbench.action.openSettings?%22jdeveloper.jdeveloperHome%22)"
+        "contents": "No WebLogic servers discovered.\nCheck your Oracle Home / Domain configuration or create an Xlogic Domain.\n[Create Xlogic Domain](command:jdeveloper.createFastDomain)\n[Run Environment Doctor](command:jdeveloper.runEnvironmentDoctor)\n[Configure Oracle Home](command:workbench.action.openSettings?%22jdeveloper.jdeveloperHome%22)"
       }
     ],
     "commands": [
@@ -322,7 +322,7 @@
       },
       {
         "command": "jdeveloper.createFastDomain",
-        "title": "Create Fast Basic Domain (Clone DataSources)",
+        "title": "Create Xlogic Domain (Clone DataSources)",
         "category": "Xlogic",
         "icon": "$(add)"
       },

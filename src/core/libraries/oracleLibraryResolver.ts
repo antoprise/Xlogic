@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { XMLParser } from 'fast-xml-parser';
-import { isRecord } from '../xml/jdevXmlHelper';
+import { isRecord, normalizeJdevUrlPath } from '../xml/jdevXmlHelper';
 import {
 	jarContainsAnyPackage,
 	parseManifestClassPath,
@@ -174,19 +174,6 @@ function loadMacros(jdevHome: string): Map<string, string> {
 	return macros;
 }
 
-function stripFileProtocol(rawPath: string): string {
-	if (/^file:\/\/\/[A-Za-z]:/i.test(rawPath)) {
-		return rawPath.slice('file:///'.length);
-	}
-	if (/^file:\/\//i.test(rawPath)) {
-		return rawPath.slice('file://'.length);
-	}
-	if (/^file:/i.test(rawPath)) {
-		return rawPath.slice('file:'.length);
-	}
-	return rawPath;
-}
-
 function resolveClasspathEntry(
 	rawEntry: string,
 	baseDir: string,
@@ -211,7 +198,7 @@ function resolveClasspathEntry(
 		return undefined;
 	}
 
-	const stripped = stripFileProtocol(expanded.trim());
+	const stripped = normalizeJdevUrlPath(expanded);
 	if (stripped.length === 0) {
 		return undefined;
 	}

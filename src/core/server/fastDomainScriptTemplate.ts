@@ -34,7 +34,7 @@ export function escapePythonString(value: string): string {
  */
 export function buildFastDomainWlstScript(options: FastDomainScriptOptions): string {
 	const domainName =
-		options.domainName?.trim() || path.basename(options.targetDomainDir) || 'FastDomain';
+		options.domainName?.trim() || path.basename(options.targetDomainDir) || 'XlogicDomain';
 	const adminServerName = options.adminServerName?.trim() || 'DefaultServer';
 	const listenPort = options.listenPort ?? 7101;
 	const adminUsername = options.adminUsername?.trim() || 'weblogic';
@@ -189,7 +189,7 @@ export function buildFastDomainWlstScript(options: FastDomainScriptOptions): str
 		'if JAVA_HOME:',
 		"    setOption('JavaHome', JAVA_HOME)",
 		'',
-		"print '[Xlogic] Writing Basic Domain to ' + TARGET_DOMAIN",
+		"print '[Xlogic] Writing Xlogic Domain to ' + TARGET_DOMAIN",
 		'writeDomain(TARGET_DOMAIN)',
 		'closeTemplate()',
 		'',
@@ -268,7 +268,7 @@ export function buildFastDomainWlstScript(options: FastDomainScriptOptions): str
 		'                else:',
 		'                    updated_cfg = dst_cfg_text + eol + block_xml + eol',
 		'            write_utf8(dst_cfg_path, updated_cfg)',
-		"print '[Xlogic] Fast Basic Domain creation complete.'",
+		"print '[Xlogic] Xlogic Domain creation complete.'",
 		'exit()',
 		'',
 	].join('\n');

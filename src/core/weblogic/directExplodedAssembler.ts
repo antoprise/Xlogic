@@ -6,6 +6,7 @@ import {
 	JDeveloperProject,
 	JDeveloperWorkspace,
 } from '../models/jdeveloperModel';
+import { normalizeJdevUrlPath } from '../xml/jdevXmlHelper';
 import {
 	DEFAULT_JDT_BIN_DIR,
 	resolvePreferredClassOutputDir,
@@ -32,6 +33,7 @@ import { normalizeContextRoot } from './webRunTargetResolver';
 export interface DirectAssemblyEligibility {
 	eligible: boolean;
 	reason?: string;
+	warnings?: string[];
 }
 
 export interface DirectExplodedAssemblyRequest {
@@ -51,6 +53,7 @@ export interface DirectExplodedAssemblyResult {
 	removedClassFiles: number;
 	copiedJars: number;
 	skippedJars: number;
+	missingJars: string[];
 	classErrors: string[];
 }
 
@@ -347,7 +350,11 @@ export function collectProjectDeployedJars(
 				continue;
 			}
 			for (const cp of lib.classPaths) {
-				const resolved = path.resolve(proj.rootDir, cp);
+				const cleanCp = normalizeJdevUrlPath(cp);
+				if (!cleanCp) {
+					continue;
+				}
+				const resolved = path.resolve(proj.rootDir, cleanCp);
 				if (isExistingDir(resolved)) {
 					continue;
 				}
@@ -380,6 +387,10 @@ export function collectProjectDeployedJars(
 	return { jars: Array.from(jarByBaseName.values()), missingJars };
 }
 
+function formatMissingJarsWarning(projectName: string, missingJars: readonly string[]): string {
+	return `Skipping missing library JAR(s) for "${projectName}": ${missingJars.map((p) => path.basename(p)).join(', ')}`;
+}
+
 export function checkDirectAssemblyEligibility(
 	workspace: JDeveloperWorkspace,
 	profile: JDeveloperDeploymentProfile,
@@ -399,6 +410,8 @@ export function checkDirectAssemblyEligibility(
 			reason: `Profile "${profile.name}" defines custom fileGroups/library filters.`,
 		};
 	}
+
+	const warnings: string[] = [];
 
 	if (profile.profileType === 'ear') {
 		const deps = resolveEarDependencies(workspace, profile);
@@ -437,13 +450,10 @@ export function checkDirectAssemblyEligibility(
 				dep.profile.profileType === 'war'
 			);
 			if (jarCheck.missingJars.length > 0) {
-				return {
-					eligible: false,
-					reason: `Missing library JAR(s) for "${dep.project.name}": ${path.basename(jarCheck.missingJars[0])}`,
-				};
+				warnings.push(formatMissingJarsWarning(dep.project.name, jarCheck.missingJars));
 			}
 		}
-		return { eligible: true };
+		return warnings.length > 0 ? { eligible: true, warnings } : { eligible: true };
 	}
 
 	const ownerProject =
@@ -465,12 +475,9 @@ export function checkDirectAssemblyEligibility(
 	}
 	const jarCheck = collectProjectDeployedJars(workspace, ownerProject, true);
 	if (jarCheck.missingJars.length > 0) {
-		return {
-			eligible: false,
-			reason: `Missing library JAR(s) for "${ownerProject.name}": ${path.basename(jarCheck.missingJars[0])}`,
-		};
+		warnings.push(formatMissingJarsWarning(ownerProject.name, jarCheck.missingJars));
 	}
-	return { eligible: true };
+	return warnings.length > 0 ? { eligible: true, warnings } : { eligible: true };
 }
 
 function getModuleArchiveFileName(profile: JDeveloperDeploymentProfile): string {
@@ -500,6 +507,7 @@ export function assembleDirectExplodedDeployment(
 	let removedClassFiles = 0;
 	let copiedJars = 0;
 	let skippedJars = 0;
+	const missingJarSet = new Set<string>();
 	const classErrors: string[] = [];
 
 	const syncModuleClasses = (
@@ -548,6 +556,7 @@ export function assembleDirectExplodedDeployment(
 					'Manifest-Version: 1.0\r\n'
 				);
 				const jarsRes = collectProjectDeployedJars(request.workspace, dep.project, false);
+				jarsRes.missingJars.forEach((m) => missingJarSet.add(m));
 				earLevelJars.push(...jarsRes.jars);
 			} else if (dep.profile.profileType === 'war') {
 				const rawCtx =
@@ -579,6 +588,7 @@ export function assembleDirectExplodedDeployment(
 				syncModuleClasses(dep.project, modFileName, path.join(warDir, 'WEB-INF', 'classes'), false);
 
 				const jarsRes = collectProjectDeployedJars(request.workspace, dep.project, true);
+				jarsRes.missingJars.forEach((m) => missingJarSet.add(m));
 				const jarStats = diffCopyJarFiles(jarsRes.jars, path.join(warDir, 'WEB-INF', 'lib'));
 				copiedJars += jarStats.copied;
 				skippedJars += jarStats.skipped;
@@ -653,6 +663,7 @@ export function assembleDirectExplodedDeployment(
 			);
 
 			const jarsRes = collectProjectDeployedJars(request.workspace, ownerProject, true);
+			jarsRes.missingJars.forEach((m) => missingJarSet.add(m));
 			const jarStats = diffCopyJarFiles(
 				jarsRes.jars,
 				path.join(resolvedExploded, 'WEB-INF', 'lib')
@@ -701,6 +712,7 @@ export function assembleDirectExplodedDeployment(
 		removedClassFiles,
 		copiedJars,
 		skippedJars,
+		missingJars: Array.from(missingJarSet),
 		classErrors,
 	};
 }
@@ -724,6 +736,7 @@ export async function assembleDirectExplodedDeploymentAsync(
 	let removedClassFiles = 0;
 	let copiedJars = 0;
 	let skippedJars = 0;
+	const missingJarSet = new Set<string>();
 	const classErrors: string[] = [];
 
 	const syncModuleClassesAsync = async (
@@ -777,6 +790,7 @@ export async function assembleDirectExplodedDeploymentAsync(
 						modFileName,
 						clsMod,
 						earJars: jarsRes.jars,
+						missingJars: jarsRes.missingJars,
 					};
 				}
 				if (dep.profile.profileType === 'war') {
@@ -799,6 +813,7 @@ export async function assembleDirectExplodedDeploymentAsync(
 							: undefined;
 
 					const jarsRes = collectProjectDeployedJars(request.workspace, dep.project, true);
+					jarsRes.missingJars.forEach((m) => missingJarSet.add(m));
 					const [webSync, clsMod, jarStats] = await Promise.all([
 						syncDirectoryChangedFilesAsync(webRoot, warDir, {
 							mode: 'web',
@@ -845,6 +860,7 @@ export async function assembleDirectExplodedDeploymentAsync(
 			if (item.kind === 'ejb') {
 				ejbUris.push(item.modFileName);
 				earLevelJars.push(...item.earJars);
+				item.missingJars.forEach((m) => missingJarSet.add(m));
 			} else {
 				webXmlMods.push({ webUri: item.modFileName, contextRoot: item.contextRoot });
 				webModules.push(item.webMod);
@@ -893,6 +909,7 @@ export async function assembleDirectExplodedDeploymentAsync(
 			);
 			const modFileName = getModuleArchiveFileName(request.profile);
 			const jarsRes = collectProjectDeployedJars(request.workspace, ownerProject, true);
+			jarsRes.missingJars.forEach((m) => missingJarSet.add(m));
 
 			const [webSync, clsMod, jarStats] = await Promise.all([
 				syncDirectoryChangedFilesAsync(webRoot, resolvedExploded, {
@@ -960,6 +977,7 @@ export async function assembleDirectExplodedDeploymentAsync(
 		removedClassFiles,
 		copiedJars,
 		skippedJars,
+		missingJars: Array.from(missingJarSet),
 		classErrors,
 	};
 }
